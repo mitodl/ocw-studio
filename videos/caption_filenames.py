@@ -203,12 +203,6 @@ def caption_source_name(resource: WebsiteContent) -> str | None:
     return clean_uuid_filename(PurePosixPath(file_name).name)
 
 
-RELATION_FIELDS = {
-    CAPTIONS: "video_captions_resources",
-    TRANSCRIPT: "video_transcript_resources",
-}
-
-
 def relation_field(kind: str) -> str:
     """Return the dotted metadata path of the video relation for a file kind"""
     if kind == CAPTIONS:

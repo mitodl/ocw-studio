@@ -46,10 +46,10 @@ from main.utils import get_dirpath_and_filename
 from videos.api import create_media_convert_job
 from videos.caption_filenames import (
     CAPTIONS,
-    RELATION_FIELDS,
     TRANSCRIPT,
     caption_file_kind,
     find_video_for_caption,
+    relation_field,
 )
 from videos.constants import CAPTION_FILE_EXTENSIONS, VideoJobStatus, VideoStatus
 from videos.models import Video, VideoJob
@@ -68,7 +68,11 @@ from websites.constants import (
 )
 from websites.models import Website, WebsiteContent
 from websites.site_config_api import SiteConfig
-from websites.utils import get_dict_query_field, get_valid_base_filename
+from websites.utils import (
+    get_dict_query_field,
+    get_valid_base_filename,
+    relation_text_ids,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -652,17 +656,8 @@ def _linked_caption_ids(website: Website) -> set[str]:
         },
     )
     for video in videos:
-        metadata = video.metadata if isinstance(video.metadata, dict) else {}
-        video_files = metadata.get("video_files")
-        if not isinstance(video_files, dict):
-            continue
-        for field in RELATION_FIELDS.values():
-            relation = video_files.get(field)
-            content = relation.get("content") if isinstance(relation, dict) else None
-            if isinstance(content, str):
-                linked.add(content)
-            elif isinstance(content, list):
-                linked.update(c for c in content if isinstance(c, str))
+        for field in (relation_field(CAPTIONS), relation_field(TRANSCRIPT)):
+            linked.update(relation_text_ids(video.metadata, field))
     return linked
 
 
