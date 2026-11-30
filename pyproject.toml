@@ -66,7 +66,7 @@ dependencies = [
     "social-auth-core>=6,<7",
     "tqdm>=4.65.0,<5",
     "yamale==6.1.0",
-    "posthog>=7.0.0,<8",
+    "posthog>=8.1,<9",
     "mitol-django-transcoding>=2026.4.2,<2027",
     "granian>=2.7.2",
 ]
