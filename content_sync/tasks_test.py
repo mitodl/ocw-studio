@@ -1187,7 +1187,7 @@ def test_rerun_unpublished_removal_concourse_error(mocker, unpublish_api_mock):
     )
     with pytest.raises(Retry):
         tasks.rerun_unpublished_removal(site.name)
-    mock_retry.assert_called_once_with(exc=error)
+    mock_retry.assert_called_once_with(exc=error, countdown=60)
     removal_pipeline = unpublish_api_mock.get_unpublished_removal_pipeline.return_value
     removal_pipeline.trigger.assert_not_called()
 
@@ -1213,7 +1213,45 @@ def test_rerun_unpublished_removal_start_error(
     )
     with pytest.raises(Retry):
         tasks.rerun_unpublished_removal(site.name)
-    mock_retry.assert_called_once_with(exc=error)
+    mock_retry.assert_called_once_with(exc=error, countdown=60)
+
+
+@pytest.mark.parametrize(
+    ("retries", "countdown"),
+    [(0, 60), (1, 120), (2, 240), (3, 480), (4, 960), (5, 1920), (9, 1920)],
+)
+def test_rerun_unpublished_removal_backs_off(
+    mocker, unpublish_api_mock, retries, countdown
+):
+    """rerun_unpublished_removal should wait longer before each retry while a build is running"""
+    site = WebsiteFactory.create(unpublish_status=PUBLISH_STATUS_SUCCEEDED)
+    unpublish_api_mock.get_site_pipeline.return_value.has_running_build.return_value = (
+        True
+    )
+    mock_retry = mocker.patch.object(
+        tasks.rerun_unpublished_removal, "retry", side_effect=Retry
+    )
+    tasks.rerun_unpublished_removal.push_request(retries=retries)
+    try:
+        with pytest.raises(Retry):
+            tasks.rerun_unpublished_removal.run(site.name)
+    finally:
+        tasks.rerun_unpublished_removal.pop_request()
+    mock_retry.assert_called_once_with(countdown=countdown)
+
+
+def test_rerun_unpublished_removal_waits_about_three_hours():
+    """The retries of rerun_unpublished_removal should add up to about 3 hours"""
+    task = tasks.rerun_unpublished_removal
+    assert task.max_retries == 10
+    # 1 + 2 + 4 + 8 + 16 + 5 * 32 minutes
+    assert (
+        sum(
+            tasks.rerun_unpublished_removal_countdown(retries)
+            for retries in range(task.max_retries)
+        )
+        == 191 * 60
+    )
 
 
 def test_rerun_unpublished_removal_republished_site(unpublish_api_mock):

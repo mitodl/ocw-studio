@@ -296,7 +296,15 @@ def trigger_unpublished_removal(website_name: str) -> bool:
     return True
 
 
-@app.task(bind=True, acks_late=True, max_retries=60, default_retry_delay=60)
+def rerun_unpublished_removal_countdown(retries: int) -> int:
+    """
+    Seconds to wait before the next try of rerun_unpublished_removal: 1, 2, 4, 8, 16,
+    then 32 minutes, about 3 hours over its 10 retries
+    """
+    return min(60 * 2**retries, 32 * 60)
+
+
+@app.task(bind=True, acks_late=True, max_retries=10)
 def rerun_unpublished_removal(self, website_name: str):
     """
     Run the unpublished site removal again for a site that a live build uploaded
@@ -326,9 +334,13 @@ def rerun_unpublished_removal(self, website_name: str):
     except RequestException as exc:
         # Concourse could not say whether a build is still uploading the site,
         # or could not start the removal, with or without a response
-        raise self.retry(exc=exc) from exc
+        raise self.retry(
+            exc=exc, countdown=rerun_unpublished_removal_countdown(self.request.retries)
+        ) from exc
     if busy:
-        raise self.retry()
+        raise self.retry(
+            countdown=rerun_unpublished_removal_countdown(self.request.retries)
+        )
 
 
 @app.task(acks_late=True)
