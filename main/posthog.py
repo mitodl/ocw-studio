@@ -11,7 +11,11 @@ from main.settings import (
 
 posthog = None
 if POSTHOG_ENABLED:
-    posthog = Posthog(POSTHOG_PROJECT_API_KEY, host=POSTHOG_API_HOST)
+    posthog = Posthog(
+        POSTHOG_PROJECT_API_KEY,
+        host=POSTHOG_API_HOST,
+        enable_local_evaluation=False,
+    )
 
     if posthog and ENVIRONMENT == "dev":
         posthog.debug = True
