@@ -1,6 +1,7 @@
 """Tests for the PostHog client setup"""
 
 import importlib
+from unittest.mock import patch
 
 import pytest
 
@@ -8,10 +9,10 @@ from main import posthog as posthog_module
 
 
 @pytest.fixture(autouse=True)
-def _reload_posthog_module():
-    """Rebuild the module after each test so it matches the real settings"""
-    yield
-    importlib.reload(posthog_module)
+def _restore_posthog_module():
+    """Restore the module state after each test reload"""
+    with patch.dict(vars(posthog_module)):
+        yield
 
 
 def test_client_skips_local_flag_evaluation(mocker):
