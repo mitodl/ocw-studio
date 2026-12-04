@@ -236,7 +236,7 @@ def test_generate_e2e_test_site_pipeline_definition(  # noqa: PLR0913, PLR0915, 
     )
     assert "mkdir -p test-sites/tmp/dist/courses/" in fetch_built_content_step_commmands
     assert (
-        f"aws s3{get_cli_endpoint_url()} sync s3://{test_bucket}/ test-sites/tmp/dist/ocw-ci-test-www/ --exclude *courses/*"
+        f"aws s3{get_cli_endpoint_url()} sync s3://{test_bucket}/ test-sites/tmp/dist/ocw-ci-test-www/ --exclude *courses/* --exclude='previews/*'\n"
         in fetch_built_content_step_commmands
     )
     assert (

@@ -262,7 +262,7 @@ class EndToEndTestPipelineDefinition(Pipeline):
             [
                 "mkdir -p test-sites/tmp/dist/ocw-ci-test-www",
                 "mkdir -p test-sites/tmp/dist/courses/",
-                f"aws s3{get_cli_endpoint_url()} sync s3://{common_pipeline_vars['test_bucket_name']}/ test-sites/tmp/dist/ocw-ci-test-www/ --exclude *courses/*",  # noqa: E501
+                f"aws s3{get_cli_endpoint_url()} sync s3://{common_pipeline_vars['test_bucket_name']}/ test-sites/tmp/dist/ocw-ci-test-www/ --exclude *courses/* --exclude='previews/*'",  # noqa: E501
                 f"aws s3{get_cli_endpoint_url()} sync s3://{common_pipeline_vars['test_bucket_name']}/courses test-sites/tmp/dist/courses/",  # noqa: E501
             ]
         )
