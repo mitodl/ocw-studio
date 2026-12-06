@@ -7,10 +7,12 @@ interface Props<T> {
   id: string
   deleteItem: (item: T) => void
   title: string
+  // optional secondary line rendered under the title (e.g. a course's term + year)
+  subtitle?: string
 }
 
 export default function SortableItem<T>(props: Props<T>): JSX.Element {
-  const { item, deleteItem, id, title } = props
+  const { item, deleteItem, id, title, subtitle } = props
 
   const { attributes, listeners, setNodeRef, transform, transition } =
     useSortable({
@@ -36,7 +38,12 @@ export default function SortableItem<T>(props: Props<T>): JSX.Element {
       {...listeners}
     >
       <span className="material-icons">drag_indicator</span>
-      <div className="title">{title}</div>
+      <div className="title">
+        {title}
+        {subtitle ? (
+          <span className="text-muted small ml-2">{subtitle}</span>
+        ) : null}
+      </div>
       <span
         className="material-icons ml-auto gray-button hover"
         onClick={deleteItemCB}

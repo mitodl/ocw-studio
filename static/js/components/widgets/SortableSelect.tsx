@@ -17,6 +17,8 @@ export interface SortableItem {
   id: string
   // title, used to display a sortable entry in the list
   title: string
+  // optional secondary line shown under the title (e.g. a course's term + year)
+  subtitle?: string
 }
 
 interface Props {
@@ -30,6 +32,11 @@ interface Props {
   loadOptions: LoadOptions<Option, Option[], Additional | undefined>
   isOptionDisabled?: (option: Option) => boolean
   cacheUniques?: ReadonlyArray<any>
+  // custom renderer for an option in the dropdown (react-select formatOptionLabel)
+  formatOptionLabel?: (
+    option: Option,
+    meta: { context: "menu" | "value" },
+  ) => React.ReactNode
 }
 
 export default function SortableSelect(props: Props) {
@@ -43,6 +50,7 @@ export default function SortableSelect(props: Props) {
     classNamePrefix,
     isOptionDisabled,
     cacheUniques,
+    formatOptionLabel,
   } = props
 
   const [focusedContent, setFocusedContent] = useState<string | undefined>(
@@ -141,6 +149,7 @@ export default function SortableSelect(props: Props) {
           preserveSearchText={preserveSearchText}
           classNamePrefix={classNamePrefix}
           cacheUniques={cacheUniques}
+          formatOptionLabel={formatOptionLabel}
         />
         {!quickAdd ? (
           <button
@@ -161,6 +170,7 @@ export default function SortableSelect(props: Props) {
           <SortableItemComponent
             key={item.id}
             title={item.title}
+            subtitle={item.subtitle}
             id={item.id}
             item={item.id}
             deleteItem={deleteItem}

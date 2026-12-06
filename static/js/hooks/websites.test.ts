@@ -86,4 +86,21 @@ describe("website hooks", () => {
       expect(cb).toHaveBeenCalledWith(formatWebsiteOptions(websites, "uuid"))
     })
   })
+
+  describe("formatWebsiteOptions", () => {
+    it("carries short_id, term and year onto each option", () => {
+      const [website] = makeWebsites(1)
+      website.short_id = "21a.00-fall-2005"
+      website.term = "Fall"
+      website.year = "2005"
+      const [option] = formatWebsiteOptions([website], "uuid")
+      expect(option).toEqual({
+        label: website.title,
+        shortId: "21a.00-fall-2005",
+        term: "Fall",
+        year: "2005",
+        value: website.uuid,
+      })
+    })
+  })
 })

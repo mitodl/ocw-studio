@@ -21,6 +21,9 @@ import { LoadOptions } from "react-select-async-paginate"
  */
 export interface WebsiteOption extends Option {
   shortId: string
+  // course term / year, used to disambiguate same-titled courses in pickers
+  term?: string | null
+  year?: string | null
 }
 
 /**
@@ -72,6 +75,8 @@ export const formatWebsiteOptions = (
   websites.map((website) => ({
     label: website.title,
     shortId: website.short_id,
+    term: website.term,
+    year: website.year,
     value: website[valueField],
   }))
 

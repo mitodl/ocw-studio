@@ -166,6 +166,50 @@ class WebsiteSerializer(serializers.ModelSerializer):
         extra_kwargs = {"owner": {"write_only": True}}
 
 
+class WebsiteListSerializer(WebsiteSerializer):
+    """
+    Serializer for the websites listing. Adds the course term/year (read from
+    the site's sitemetadata content) so same-titled courses can be told apart
+    in the Studio course pickers.
+    """
+
+    term = serializers.SerializerMethodField(read_only=True)
+    year = serializers.SerializerMethodField(read_only=True)
+
+    def _get_sitemetadata(self, instance) -> dict | None:
+        """
+        Return the metadata dict from the site's sitemetadata content, if any.
+
+        Uses the ``sitemetadata_prefetched`` attribute populated by
+        ``WebsiteViewSet.get_queryset`` when present, to avoid an N+1 across the
+        listing, and falls back to a direct query otherwise.
+        """
+        prefetched = getattr(instance, "sitemetadata_prefetched", None)
+        if prefetched is not None:
+            content = prefetched[0] if prefetched else None
+        elif instance.pk is None:
+            # unsaved instance (e.g. serializing a freshly built object)
+            content = None
+        else:
+            content = instance.websitecontent_set.filter(
+                type=CONTENT_TYPE_METADATA
+            ).first()
+        return content.metadata if content else None
+
+    def get_term(self, instance) -> str | None:
+        """Return the academic term (e.g. "Fall") from the course metadata, if any"""
+        metadata = self._get_sitemetadata(instance)
+        return metadata.get("term") if metadata else None
+
+    def get_year(self, instance) -> str | None:
+        """Return the academic year (e.g. "2005") from the course metadata, if any"""
+        metadata = self._get_sitemetadata(instance)
+        return metadata.get("year") if metadata else None
+
+    class Meta(WebsiteSerializer.Meta):
+        fields = [*WebsiteSerializer.Meta.fields, "term", "year"]
+
+
 class WebsiteBasicSerializer(serializers.ModelSerializer):
     """Serializer for websites with only basic fields"""
 

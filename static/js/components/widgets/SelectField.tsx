@@ -32,6 +32,12 @@ interface Props {
   isOptionSelected?: (option: Option) => boolean
   isClearable?: boolean
   "aria-label"?: string
+  // custom renderer for an option (passed through to react-select). `context`
+  // distinguishes the dropdown menu from the selected value.
+  formatOptionLabel?: (
+    option: Option,
+    meta: { context: "menu" | "value" },
+  ) => React.ReactNode
 }
 
 export default function SelectField(props: Props): JSX.Element {
@@ -52,6 +58,7 @@ export default function SelectField(props: Props): JSX.Element {
     cacheUniques,
     isClearable,
     "aria-label": ariaLabel,
+    formatOptionLabel,
   } = props
   const [searchText, setSearchText] = useState("")
   const [placeholder, setPlaceholder] = useState("")
@@ -160,6 +167,7 @@ export default function SelectField(props: Props): JSX.Element {
     isOptionSelected,
     isClearable,
     "aria-label": ariaLabel,
+    formatOptionLabel,
     styles: {
       control: (base: any) => ({
         ...base,

@@ -81,8 +81,8 @@ from websites.serializers import (
     WebsiteContentDetailSerializer,
     WebsiteContentSerializer,
     WebsiteDetailSerializer,
+    WebsiteListSerializer,
     WebsiteMassBuildSerializer,
-    WebsiteSerializer,
     WebsiteStarterDetailSerializer,
     WebsiteStarterSerializer,
     WebsiteStatusSerializer,
@@ -179,11 +179,23 @@ class WebsiteViewSet(
             else:
                 queryset = queryset.exclude(published_filter)
 
-        return queryset.select_related("starter").order_by(ordering)
+        # Prefetch the sitemetadata content so WebsiteListSerializer can surface
+        # term/year (used to disambiguate same-titled courses in pickers)
+        # without an N+1 across the listing.
+        sitemetadata_prefetch = Prefetch(
+            "websitecontent_set",
+            queryset=WebsiteContent.objects.filter(type=CONTENT_TYPE_METADATA),
+            to_attr="sitemetadata_prefetched",
+        )
+        return (
+            queryset.select_related("starter")
+            .prefetch_related(sitemetadata_prefetch)
+            .order_by(ordering)
+        )
 
     def get_serializer_class(self):
         if self.action == "list":
-            return WebsiteSerializer
+            return WebsiteListSerializer
         elif self.action == "create":
             return WebsiteWriteSerializer
         elif self.action == "retrieve" and _parse_bool(

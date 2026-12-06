@@ -47,6 +47,7 @@ from websites.serializers import (
     WebsiteContentDetailSerializer,
     WebsiteContentSerializer,
     WebsiteDetailSerializer,
+    WebsiteListSerializer,
     WebsiteMassBuildSerializer,
     WebsiteSerializer,
     WebsiteStarterDetailSerializer,
@@ -164,6 +165,25 @@ def test_website_serializer(has_starter):
     assert serialized_data["title"] == website.title
     assert serialized_data["metadata"] == website.metadata
     assert "config" not in serialized_data
+
+
+def test_website_list_serializer_term_year(ocw_site):
+    """WebsiteListSerializer should surface term/year from the sitemetadata content"""
+    content = ocw_site.websitecontent_set.get(type=CONTENT_TYPE_METADATA)
+    content.metadata["term"] = "Fall"
+    content.metadata["year"] = "2005"
+    content.save()
+    serialized_data = WebsiteListSerializer(instance=ocw_site).data
+    assert serialized_data["term"] == "Fall"
+    assert serialized_data["year"] == "2005"
+
+
+def test_website_list_serializer_term_year_missing():
+    """term/year are None for a site without sitemetadata"""
+    site = WebsiteFactory.create()
+    serialized_data = WebsiteListSerializer(instance=site).data
+    assert serialized_data["term"] is None
+    assert serialized_data["year"] is None
 
 
 @pytest.mark.parametrize("warnings", [[], ["error1", "error2"]])

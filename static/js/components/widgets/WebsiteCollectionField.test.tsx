@@ -1,14 +1,15 @@
 import React from "react"
-import { waitFor } from "@testing-library/react"
+import { render, waitFor } from "@testing-library/react"
 
 import { IntegrationTestHelper } from "../../testing_utils"
 import WebsiteCollectionField, {
-  formatOptionsLabelWithShortId,
+  renderCourseOptionLabel,
+  termYearText,
 } from "./WebsiteCollectionField"
 
 import * as websiteHooks from "../../hooks/websites"
 import { Website } from "../../types/websites"
-import { makeWebsites } from "../../util/factories/websites"
+import { makeWebsiteDetail, makeWebsites } from "../../util/factories/websites"
 
 jest.mock("../../hooks/websites", () => ({
   ...jest.requireActual("../../hooks/websites"),
@@ -29,6 +30,11 @@ jest.mock("./SortableSelect", () => {
           {props.value?.map((item: any) => (
             <span key={item.id} data-testid={`sortable-item-${item.id}`}>
               {item.title}
+              {item.subtitle ? (
+                <small data-testid={`sortable-subtitle-${item.id}`}>
+                  {item.subtitle}
+                </small>
+              ) : null}
             </span>
           ))}
           <button
@@ -51,18 +57,17 @@ describe("WebsiteCollectionField", () => {
   let helper: IntegrationTestHelper,
     onChange: jest.Mock,
     websites: Website[],
-    websiteOptions: websiteHooks.WebsiteOption[],
-    selectWebsiteOptions: websiteHooks.WebsiteOption[]
+    websiteOptions: websiteHooks.WebsiteOption[]
 
   beforeEach(() => {
     helper = new IntegrationTestHelper()
     onChange = jest.fn()
     websites = makeWebsites()
-    websiteOptions = websiteHooks.formatWebsiteOptions(websites, "name")
-    selectWebsiteOptions = formatOptionsLabelWithShortId(websiteOptions)
+    // The real widget keys options by url_path (useWebsiteSelectOptions("url_path"))
+    websiteOptions = websiteHooks.formatWebsiteOptions(websites, "url_path")
     useWebsiteSelectOptions.mockReturnValue({
       options: websiteOptions,
-      loadOptions: jest.fn().mockReturnValue({ options: [] }),
+      loadOptions: jest.fn().mockResolvedValue({ options: [] }),
     })
     capturedSortableSelectProps = null
   })
@@ -80,30 +85,7 @@ describe("WebsiteCollectionField", () => {
     })
   })
 
-  it("should pass things down to SortableSelect", async () => {
-    const value = websites.map((website) => ({
-      id: website.url_path ?? website.name,
-      title: website.title,
-    }))
-
-    helper.render(
-      <WebsiteCollectionField
-        onChange={onChange}
-        name="test-site-collection"
-        value={value}
-      />,
-    )
-    await waitFor(() => {
-      expect(capturedSortableSelectProps).not.toBeNull()
-    })
-    expect(capturedSortableSelectProps.value).toStrictEqual(value)
-    expect(capturedSortableSelectProps.options).toEqual(selectWebsiteOptions)
-    expect(capturedSortableSelectProps.defaultOptions).toEqual(
-      selectWebsiteOptions,
-    )
-  })
-
-  it("should let the user add a website, with UUID and title", async () => {
+  it("passes the raw options and an option renderer down to SortableSelect", async () => {
     helper.render(
       <WebsiteCollectionField
         onChange={onChange}
@@ -114,14 +96,48 @@ describe("WebsiteCollectionField", () => {
     await waitFor(() => {
       expect(capturedSortableSelectProps).not.toBeNull()
     })
-    capturedSortableSelectProps.onChange([websites[0].name])
+    // labels stay the clean title -- term/year are rendered via formatOptionLabel
+    expect(capturedSortableSelectProps.options).toEqual(websiteOptions)
+    expect(capturedSortableSelectProps.defaultOptions).toEqual(websiteOptions)
+    expect(typeof capturedSortableSelectProps.formatOptionLabel).toBe(
+      "function",
+    )
+  })
+
+  it("should let the user add a website, saving the clean title (no term/year)", async () => {
+    const course = makeWebsiteDetail({
+      title: "Introduction to Linguistics",
+      term: "Fall",
+      year: "2005",
+    })
+    const courseOptions = websiteHooks.formatWebsiteOptions(
+      [course],
+      "url_path",
+    )
+    useWebsiteSelectOptions.mockReturnValue({
+      options: courseOptions,
+      loadOptions: jest.fn().mockResolvedValue({ options: [] }),
+    })
+
+    helper.render(
+      <WebsiteCollectionField
+        onChange={onChange}
+        name="test-site-collection"
+        value={[]}
+      />,
+    )
+    await waitFor(() => {
+      expect(capturedSortableSelectProps?.options?.length).toBeGreaterThan(0)
+    })
+    capturedSortableSelectProps.onChange([course.url_path])
+    // the persisted title stays clean -- term/year are display-only
     expect(onChange).toHaveBeenCalledWith({
       target: {
         name: "test-site-collection",
         value: [
           {
-            id: websites[0].name,
-            title: websites[0].title,
+            id: course.url_path,
+            title: "Introduction to Linguistics",
           },
         ],
       },
@@ -131,7 +147,7 @@ describe("WebsiteCollectionField", () => {
   it("should disable website options that have already been selected", async () => {
     expect(websites.length).toBeGreaterThan(2)
     const value = websites.slice(2).map((website) => ({
-      id: website.name,
+      id: website.url_path ?? website.name,
       title: website.title,
     }))
     helper.render(
@@ -146,7 +162,80 @@ describe("WebsiteCollectionField", () => {
     })
     const isOptionDisabled = capturedSortableSelectProps.isOptionDisabled!
     expect(isOptionDisabled).toBeDefined()
-    const expected = [false, false, ...Array(8).fill(true)]
+    const expected = [false, false, ...Array(websites.length - 2).fill(true)]
     expect(websiteOptions.map(isOptionDisabled)).toEqual(expected)
+  })
+
+  it("renders term + year under the option title in the dropdown menu (no brackets)", () => {
+    const [option] = websiteHooks.formatWebsiteOptions(
+      [
+        makeWebsiteDetail({
+          title: "Introduction to Linguistics",
+          term: "Fall",
+          year: "2005",
+        }),
+      ],
+      "url_path",
+    )
+    const { getByText, container } = render(
+      <>{renderCourseOptionLabel(option, { context: "menu" })}</>,
+    )
+    expect(getByText("Introduction to Linguistics")).toBeInTheDocument()
+    expect(getByText("Fall 2005")).toBeInTheDocument()
+    // no bracketed suffix anywhere
+    expect(container.textContent).not.toContain("(")
+  })
+
+  it("renders only the title once an option is selected (context 'value')", () => {
+    const [option] = websiteHooks.formatWebsiteOptions(
+      [
+        makeWebsiteDetail({
+          title: "Introduction to Linguistics",
+          term: "Fall",
+          year: "2005",
+        }),
+      ],
+      "url_path",
+    )
+    const { container } = render(
+      <>{renderCourseOptionLabel(option, { context: "value" })}</>,
+    )
+    expect(container.textContent).toBe("Introduction to Linguistics")
+    expect(container.textContent).not.toContain("Fall 2005")
+  })
+
+  it("shows term + year as a subtitle on the selected chips", async () => {
+    const course = makeWebsiteDetail({
+      title: "Introduction to Linguistics",
+      term: "Fall",
+      year: "2005",
+    })
+    const courseOptions = websiteHooks.formatWebsiteOptions(
+      [course],
+      "url_path",
+    )
+    useWebsiteSelectOptions.mockReturnValue({
+      options: courseOptions,
+      loadOptions: jest.fn().mockResolvedValue({ options: [] }),
+    })
+
+    helper.render(
+      <WebsiteCollectionField
+        onChange={onChange}
+        name="test-site-collection"
+        value={[{ id: course.url_path as string, title: course.title }]}
+      />,
+    )
+    await waitFor(() => {
+      const chip = capturedSortableSelectProps?.value?.[0]
+      expect(chip?.subtitle).toBe("Fall 2005")
+    })
+  })
+
+  it("termYearText joins term and year, and falls back to empty when missing", () => {
+    expect(termYearText("Fall", "2005")).toBe("Fall 2005")
+    expect(termYearText("Fall")).toBe("Fall")
+    expect(termYearText(null, "2005")).toBe("2005")
+    expect(termYearText()).toBe("")
   })
 })

@@ -8,6 +8,8 @@ import factory
 import pytest
 import pytz
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.text import slugify
 from github import GithubException
@@ -112,6 +114,45 @@ def test_websites_endpoint_list(drf_client, filter_by_type, websites, settings):
         assert resp.data.get("results")[idx][
             "first_published_to_production"
         ] <= now.strftime(ISO_8601_FORMAT)
+
+
+def _make_course_with_metadata(course_starter, term, year):
+    """Create a published course site with a sitemetadata record holding term/year"""
+    site = WebsiteFactory.create(published=True, starter=course_starter)
+    WebsiteContentFactory.create(
+        website=site,
+        type=CONTENT_TYPE_METADATA,
+        metadata={"term": term, "year": year},
+    )
+    return site
+
+
+def test_websites_endpoint_list_term_year(drf_client, course_starter):
+    """The listing surfaces term/year from each site's sitemetadata record"""
+    site = _make_course_with_metadata(course_starter, "Fall", "2005")
+    resp = drf_client.get(reverse("websites_api-list"))
+    result = next(r for r in resp.data["results"] if r["uuid"] == str(site.uuid))
+    assert result["term"] == "Fall"
+    assert result["year"] == "2005"
+
+
+def test_websites_endpoint_list_term_year_no_n_plus_one(drf_client, course_starter):
+    """Adding more course sites doesn't add queries -- term/year is prefetched"""
+    list_url = reverse("websites_api-list")
+    _make_course_with_metadata(course_starter, "Fall", "2005")
+    # warm up per-process caches (e.g. content types) so the counts below are
+    # comparable rather than skewed by the first request of the test
+    drf_client.get(list_url)
+
+    with CaptureQueriesContext(connection) as ctx_one:
+        drf_client.get(list_url)
+
+    for _ in range(4):
+        _make_course_with_metadata(course_starter, "Spring", "2010")
+    with CaptureQueriesContext(connection) as ctx_many:
+        drf_client.get(list_url)
+
+    assert len(ctx_many.captured_queries) == len(ctx_one.captured_queries)
 
 
 def test_websites_endpoint_list_permissions(drf_client, permission_groups, settings):
