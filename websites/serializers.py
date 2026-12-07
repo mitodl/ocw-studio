@@ -180,21 +180,15 @@ class WebsiteListSerializer(WebsiteSerializer):
         """
         Return the metadata dict from the site's sitemetadata content, if any.
 
-        Uses the ``sitemetadata_prefetched`` attribute populated by
-        ``WebsiteViewSet.get_queryset`` when present, to avoid an N+1 across the
-        listing, and falls back to a direct query otherwise.
+        Reads only the ``sitemetadata_prefetched`` attribute that
+        ``sitemetadata_prefetch()`` populates, so serializing a listing costs no
+        query per site. Callers must apply that prefetch; without it there is no
+        term/year to report.
         """
         prefetched = getattr(instance, "sitemetadata_prefetched", None)
-        if prefetched is not None:
-            content = prefetched[0] if prefetched else None
-        elif instance.pk is None:
-            # unsaved instance (e.g. serializing a freshly built object)
-            content = None
-        else:
-            content = instance.websitecontent_set.filter(
-                type=CONTENT_TYPE_METADATA
-            ).first()
-        return content.metadata if content else None
+        if not prefetched:
+            return None
+        return prefetched[0].metadata
 
     def get_term(self, instance) -> str | None:
         """Return the academic term (e.g. "Fall") from the course metadata, if any"""

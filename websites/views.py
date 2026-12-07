@@ -99,6 +99,20 @@ from websites.utils import (
 log = logging.getLogger(__name__)
 
 
+def sitemetadata_prefetch() -> Prefetch:
+    """
+    Prefetch each site's sitemetadata content into ``sitemetadata_prefetched``.
+
+    WebsiteListSerializer reads term/year from that attribute and never queries
+    itself, so a listing costs one extra query rather than one per site.
+    """
+    return Prefetch(
+        "websitecontent_set",
+        queryset=WebsiteContent.objects.filter(type=CONTENT_TYPE_METADATA),
+        to_attr="sitemetadata_prefetched",
+    )
+
+
 class WebsiteViewSet(
     NestedViewSetMixin,
     mixins.ListModelMixin,
@@ -179,17 +193,9 @@ class WebsiteViewSet(
             else:
                 queryset = queryset.exclude(published_filter)
 
-        # Prefetch the sitemetadata content so WebsiteListSerializer can surface
-        # term/year (used to disambiguate same-titled courses in pickers)
-        # without an N+1 across the listing.
-        sitemetadata_prefetch = Prefetch(
-            "websitecontent_set",
-            queryset=WebsiteContent.objects.filter(type=CONTENT_TYPE_METADATA),
-            to_attr="sitemetadata_prefetched",
-        )
         return (
             queryset.select_related("starter")
-            .prefetch_related(sitemetadata_prefetch)
+            .prefetch_related(sitemetadata_prefetch())
             .order_by(ordering)
         )
 
