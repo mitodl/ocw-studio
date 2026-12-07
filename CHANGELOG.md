@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.2.1] - 2026-12-02
+
+### Changes
+
+- **fix: remove an unpublished site again after a running build re-uploads it** (#3348) by 71461724+umar8hassan@users.noreply.github.com
+- **fix(deps): update dependency python-gitlab to v8** (#3370) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency posthog-js to v1.455.4** (#3360) by 29139614+renovate[bot]@users.noreply.github.com
+- **fix(deps): update dependency pypdf to v7** (#3369) by 29139614+renovate[bot]@users.noreply.github.com
+- **fix(deps): update dependency posthog to v8** (#3368) by 29139614+renovate[bot]@users.noreply.github.com
+- **fix(deps): update dependency django-removals to ~=1.6.1** (#3367) by 29139614+renovate[bot]@users.noreply.github.com
+- **fix(deps): update dependency boto3 to v1.44.9** (#3366) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update yarn to v4.19.0** (#3364) by 29139614+renovate[bot]@users.noreply.github.com
+- `de6348f` chore(deps): update dependency posthog-js to v1.455.4 (#3360) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency turndown to v7.2.5** (#3358) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency prettier to v3.10.1** (#3361) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency sentry-testkit to v7.6.1** (#3357) by 29139614+renovate[bot]@users.noreply.github.com
+- **fix: only delete stale ocw-www listings in update_websites_in_root_website** (#3353) by 71461724+umar8hassan@users.noreply.github.com
+- **chore(deps): update dependency pytest-env to v1.8.7** (#3356) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency prek to v0.5.11** (#3355) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update pre-commit hook astral-sh/ruff-pre-commit to v0.17.6** (#3359) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update pre-commit hook zizmorcore/zizmor-pre-commit to v1.33.1** (#3362) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update zizmorcore/zizmor-action action to v0.9.1** (#3365) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency astral-sh/uv to v0.13.9** (#3354) by 29139614+renovate[bot]@users.noreply.github.com
+- **test: fix tests that could not fail and cover external resource paths** (#2800) by 198982749+Copilot@users.noreply.github.com
+- **Limit Git syncs from batch repair commands to affected content** (#3343) by 1553279+pt2302@users.noreply.github.com
+- **Move the uv.lock revision check to v1.1.0** (#3347) by rhysyngsun@users.noreply.github.com
+- **fix: leave prek out of the production image** (#3344) by christopher.chudzicki@gmail.com
+- **Install dependencies before copying the source in the Dockerfile** (#3345) by 71461724+umar8hassan@users.noreply.github.com
+- **docs: no branch rollback for ocw-hugo-themes/projects** (#3346) by feoh@feoh.org
+- **Assert uv.lock stays on revision 5** (#3322) by rhysyngsun@users.noreply.github.com
+- **fix: make single_task locks work for bound Celery tasks** (#3339) by 71461724+umar8hassan@users.noreply.github.com
+- **test: fix flaky jest and pytest tests** (#3338) by 71461724+umar8hassan@users.noreply.github.com
+
 ## [2026.11.18.1] - 2026-11-18
 
 ### Changes
