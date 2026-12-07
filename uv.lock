@@ -626,14 +626,14 @@ redis = [
 
 [[package]]
 name = "django-hijack"
-version = "3.8.0"
+version = "3.8.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/74/bd2ff01bbc418fc0a1db1243c3bcd89abd26e39ff78bbe72a8cce9febaa8/django_hijack-3.8.0.tar.gz", hash = "sha256:77796c89d09911c9e62e217c167ccf4a859ca1aae1055b6bc205c7380d798fff", size = 14529, upload-time = "2026-10-10T22:11:27.397Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bc/68/3bd6a863e94544b3cb6092001743588f92dc873036ed7a624385985b6b1f/django_hijack-3.8.1.tar.gz", hash = "sha256:7694ede6fc142907ebdf24ae249f5a13a16eff4419aebe4b84639b7cfd15b93b", size = 14868, upload-time = "2026-11-17T09:31:11.476Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f1/cc/bf300537f024fbbb5787c47e142551507a430862d4e97d6049789b851533/django_hijack-3.8.0-py3-none-any.whl", hash = "sha256:9957deee60f902ae501619b1f01fd47cad89bc4cbb2dcd97ee4c0c9df94ba110", size = 31468, upload-time = "2026-10-10T22:11:26.144Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/d4/f23ae43a178014ad6455fad3a76d0460b3e6ef786f7e330f0e413bc5737d/django_hijack-3.8.1-py3-none-any.whl", hash = "sha256:aec7314a4e8f031aad74d4d60e36831fb2deb3b1ad5429f85161f0a45be3661f", size = 31596, upload-time = "2026-11-17T09:31:10.173Z" },
 ]
 
 [[package]]
@@ -1495,7 +1495,7 @@ requires-dist = [
     { name = "django-bulk-update-or-create", specifier = "==0.3.0" },
     { name = "django-guardian", specifier = "==3.5.2" },
     { name = "django-health-check", extras = ["celery", "redis"], specifier = ">=4.0.0" },
-    { name = "django-hijack", specifier = "==3.8.0" },
+    { name = "django-hijack", specifier = "==3.8.1" },
     { name = "django-model-utils", specifier = "==5.0.0" },
     { name = "django-redis", specifier = "==6.0.0" },
     { name = "django-removals", specifier = "~=1.6.1" },
