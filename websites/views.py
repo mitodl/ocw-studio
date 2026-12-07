@@ -99,6 +99,26 @@ from websites.utils import (
 log = logging.getLogger(__name__)
 
 
+def search_filtered(queryset, search: str):
+    """
+    Narrow a website queryset to those matching a typeahead search.
+
+    Matches on the title, name and short_id. Postgres text search behaves oddly
+    with periods but not with dashes, so a search holding one is tried dashed
+    as well.
+    """
+    search_filter = Q(search=SearchQuery(search)) | Q(search__icontains=search)
+    if "." in search:
+        search_filter = search_filter | Q(search=SearchQuery(search.replace(".", "-")))
+    return queryset.annotate(
+        search=SearchVector(
+            "name",
+            "title",
+            "short_id",
+        )
+    ).filter(search_filter)
+
+
 def sitemetadata_prefetch() -> Prefetch:
     """
     Prefetch each site's sitemetadata content into ``sitemetadata_prefetched``.
@@ -163,22 +183,9 @@ class WebsiteViewSet(
         if not self.request.user.is_superuser:
             queryset = queryset.exclude(name__in=settings.OCW_TEST_SITE_SLUGS)
 
-        if search is not None and search != "":
-            # search query param is used in react-select typeahead, and should
-            # match on the title, name, and short_id
-            search_filter = Q(search=SearchQuery(search)) | Q(search__icontains=search)
-            if "." in search:
-                # postgres text search behaves oddly with periods but not dashes
-                search_filter = search_filter | Q(
-                    search=SearchQuery(search.replace(".", "-"))
-                )
-            queryset = queryset.annotate(
-                search=SearchVector(
-                    "name",
-                    "title",
-                    "short_id",
-                )
-            ).filter(search_filter)
+        if search:
+            # search query param is used in react-select typeahead
+            queryset = search_filtered(queryset, search)
 
         if resourcetype is not None:
             queryset = queryset.filter(metadata__resourcetype=resourcetype)
@@ -193,11 +200,12 @@ class WebsiteViewSet(
             else:
                 queryset = queryset.exclude(published_filter)
 
-        return (
-            queryset.select_related("starter")
-            .prefetch_related(sitemetadata_prefetch())
-            .order_by(ordering)
-        )
+        queryset = queryset.select_related("starter")
+        if self.action == "list":
+            # only WebsiteListSerializer reads term/year, so the single-object
+            # actions needn't pay for the extra query
+            queryset = queryset.prefetch_related(sitemetadata_prefetch())
+        return queryset.order_by(ordering)
 
     def get_serializer_class(self):
         if self.action == "list":
