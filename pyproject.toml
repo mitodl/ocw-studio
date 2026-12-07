@@ -55,7 +55,7 @@ dependencies = [
     "psycopg2>=2.9.6,<3",
     "pygithub==2.10.0",
     "pypdf>=7.1.1,<8",
-    "python-gitlab>=8.6,<9",
+    "python-gitlab>=9,<10",
     "python-magic>=0.4.27,<0.5",
     "pyyaml>=6.0.1,<7",
     "redis>=5.0.1,<6",
