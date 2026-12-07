@@ -47,7 +47,7 @@ export function renderCourseOptionLabel(
   return (
     <div>
       <div>{label}</div>
-      <div className="text-muted small">{subtitle}</div>
+      <div className="course-option-subtitle">{subtitle}</div>
     </div>
   )
 }

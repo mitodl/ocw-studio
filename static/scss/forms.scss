@@ -58,3 +58,13 @@ form input[type="file"] {
 .expandable-section-title {
   font-size: 1.25rem;
 }
+
+// Secondary text shown next to / under a course title in the course picker
+// (the course's term and year). It deliberately inherits the surrounding text
+// colour rather than using a fixed grey, so it stays legible on react-select's
+// highlighted option backgrounds (light blue when focused, solid blue with
+// white text when selected).
+.course-option-subtitle {
+  font-size: 0.85em;
+  opacity: 0.75;
+}

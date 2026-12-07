@@ -41,7 +41,7 @@ export default function SortableItem<T>(props: Props<T>): JSX.Element {
       <div className="title">
         {title}
         {subtitle ? (
-          <span className="text-muted small ml-2">{subtitle}</span>
+          <span className="course-option-subtitle ml-2">{subtitle}</span>
         ) : null}
       </div>
       <span
