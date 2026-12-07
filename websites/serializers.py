@@ -188,7 +188,10 @@ class WebsiteListSerializer(WebsiteSerializer):
         prefetched = getattr(instance, "sitemetadata_prefetched", None)
         if not prefetched:
             return None
-        return prefetched[0].metadata
+        metadata = prefetched[0].metadata
+        # metadata is a JSONField, so it can hold a list or a scalar; anything
+        # that isn't an object has no term/year to read
+        return metadata if isinstance(metadata, dict) else None
 
     def get_term(self, instance) -> str | None:
         """Return the academic term (e.g. "Fall") from the course metadata, if any"""

@@ -192,6 +192,18 @@ def test_website_list_serializer_term_year_missing():
     assert serialized_data["year"] is None
 
 
+@pytest.mark.parametrize("metadata", [["a", "b"], "a string", 7])
+def test_website_list_serializer_term_year_non_dict_metadata(ocw_site, metadata):
+    """Metadata that isn't an object is treated as missing, not an error"""
+    content = ocw_site.websitecontent_set.get(type=CONTENT_TYPE_METADATA)
+    # metadata is a JSONField, so a non-object can reach the column by any route
+    # that skips the post_save signals, such as a queryset update
+    WebsiteContent.objects.filter(pk=content.pk).update(metadata=metadata)
+    serialized_data = WebsiteListSerializer(instance=_prefetched(ocw_site)).data
+    assert serialized_data["term"] is None
+    assert serialized_data["year"] is None
+
+
 @pytest.mark.parametrize("warnings", [[], ["error1", "error2"]])
 @pytest.mark.parametrize("drive_folder", [None, "abc123"])
 def test_website_status_serializer(mocker, settings, drive_folder, warnings):
