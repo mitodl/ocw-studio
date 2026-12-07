@@ -1,4 +1,4 @@
-"""Tests for Sentry event scrubbing."""
+"""Tests for Sentry setup and event scrubbing."""
 
 import json
 import logging
@@ -10,6 +10,7 @@ from sentry_sdk.transport import Transport
 
 from main.sentry import (
     before_send,
+    init_sentry,
     scrub_pg_detail,
     scrub_pg_details,
 )
@@ -33,8 +34,10 @@ class FakeTransport(Transport):
     def __init__(self):
         super().__init__()
         self.events = []
+        self.item_types = []
 
     def capture_envelope(self, envelope):
+        self.item_types.extend(item.type for item in envelope.items)
         self.events.extend(
             item.payload.json for item in envelope.items if item.type == "event"
         )
@@ -52,6 +55,27 @@ def sentry_transport():
         integrations=[
             LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)
         ],
+    )
+    yield transport
+    sentry_sdk.get_global_scope().set_client(None)
+
+
+@pytest.fixture
+def init_sentry_transport(mocker):
+    """Run init_sentry with its own options, sending to a fake transport."""
+    transport = FakeTransport()
+    real_init = sentry_sdk.init
+    mocker.patch.object(
+        sentry_sdk,
+        "init",
+        side_effect=lambda **kwargs: real_init(transport=transport, **kwargs),
+    )
+    init_sentry(
+        dsn="https://k@o0.ingest.sentry.io/0",
+        environment="test",
+        version="0",
+        log_level="ERROR",
+        heroku_app_name=None,
     )
     yield transport
     sentry_sdk.get_global_scope().set_client(None)
@@ -138,7 +162,7 @@ def test_scrubs_logentry_params():
 
 
 def test_scrubs_captured_frame_locals():
-    """include_local_variables defaults to True, so repr'd frame vars carry it."""
+    """Frame locals are on, so their repr()s carry it."""
     event = {
         "exception": {
             "values": [
@@ -196,3 +220,55 @@ def test_real_sdk_scrubs_params_and_local_variables(sentry_transport):
     assert len(sentry_transport.events) == 2
     for event in sentry_transport.events:
         assert "learner@example.invalid" not in json.dumps(event)
+
+
+def test_init_sentry_sends_logged_errors_as_events(init_sentry_transport):
+    """logger.error becomes a Sentry event, and a warning does not."""
+    log = logging.getLogger(__name__)
+    log.warning("Site sync is slow")
+    log.error("Unable to sync site %s", "some-course")
+    sentry_sdk.flush()
+
+    (event,) = init_sentry_transport.events
+    assert event["level"] == "error"
+    assert event["logentry"]["formatted"] == "Unable to sync site some-course"
+
+
+def test_init_sentry_sends_no_sentry_logs(init_sentry_transport):
+    """Log lines are not sent to Sentry Logs."""
+    logging.getLogger(__name__).error("Unable to sync site")
+    sentry_sdk.flush()
+
+    assert "log" not in init_sentry_transport.item_types
+
+
+def test_init_sentry_attaches_no_stack_to_log_messages(init_sentry_transport):
+    """A logged message without an exception is grouped by its message."""
+    logging.getLogger(__name__).error("Unable to sync site")
+    sentry_sdk.flush()
+
+    (event,) = init_sentry_transport.events
+    assert "threads" not in event
+
+
+def test_init_sentry_filters_sensitive_frame_locals(init_sentry_transport):
+    """Frame locals named like secrets are filtered, and the rest are kept."""
+
+    def sync():
+        password = "hunter2"  # noqa: F841, S105
+        site_name = "some-course"  # noqa: F841
+        msg = "boom"
+        raise ValueError(msg)
+
+    try:
+        sync()
+    except ValueError:
+        logging.getLogger(__name__).exception("Unable to sync site")
+    sentry_sdk.flush()
+
+    (event,) = init_sentry_transport.events
+    frame = event["exception"]["values"][0]["stacktrace"]["frames"][-1]
+    assert frame["function"] == "sync"
+    assert "hunter2" not in json.dumps(frame["vars"])
+    assert "[Filtered]" in frame["vars"]["password"]
+    assert frame["vars"]["site_name"] == "'some-course'"

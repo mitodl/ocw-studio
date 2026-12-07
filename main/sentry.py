@@ -1,5 +1,6 @@
 """Sentry setup and configuration"""
 
+import logging
 import re
 
 import sentry_sdk
@@ -7,6 +8,7 @@ from celery.exceptions import WorkerLostError
 from sentry_sdk.integrations.celery import CeleryIntegration
 from sentry_sdk.integrations.django import DjangoIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.integrations.unraisablehook import UnraisablehookIntegration
 
 # these errors occur when a shutdown is happening (usually caused by a SIGTERM)
 SHUTDOWN_ERRORS = (WorkerLostError, SystemExit)
@@ -15,9 +17,9 @@ SHUTDOWN_ERRORS = (WorkerLostError, SystemExit)
 # Postgres appends a DETAIL line to constraint violations that echoes the whole
 # offending row -- on a users table that is the learner's name, email and
 # external UUID.  psycopg puts it in str(exc), so it ships inside the exception
-# value, where no SDK privacy setting reaches it: send_default_pii governs
-# user/cookie/header capture and max_request_body_size governs request bodies,
-# and neither touches exception text.
+# value, where no SDK privacy setting reaches it: data_collection governs
+# user, cookie, header, body and frame-local capture, and none of it touches
+# exception text.
 #
 # The newline is matched both raw and as a literal backslash-n: the SDK repr()s
 # frame locals and non-string logging params during serialization, so there the
@@ -43,9 +45,10 @@ def scrub_pg_details(event):
     LoggingIntegration puts the log message in a breadcrumb
     (BreadcrumbHandler._breadcrumb_from_record), logger.error("...: %s", exc)
     puts it in logentry.params (EventHandler._emit), and captured stack-frame
-    locals carry it in frame vars because include_local_variables defaults to
-    True (serialize_frame).  Walking the whole event covers those without
-    enumerating them, and does not go stale when the SDK adds another.
+    locals carry it in frame vars, since data_collection's stack_frame_variables
+    filters by variable name, not value (serialize_frame).  Walking the whole
+    event covers those without enumerating them, and does not go stale when the
+    SDK adds another.
 
     Safe to walk naively because Client._prepare_event serializes the event
     before calling before_send, so every leaf here is already a JSON
@@ -103,18 +106,62 @@ def init_sentry(*, dsn, environment, version, log_level, heroku_app_name):
         environment=environment,
         release=version,
         before_send=before_send,
-        # Request bodies are NOT gated on send_default_pii: the SDK sets
-        # request.data unconditionally (RequestExtractor.extract_into_event)
-        # and this is the only control (request_body_within_bounds).  Left
-        # unset it defaults to "medium", i.e. 10,000-byte bodies -- website
-        # content edits, collaborator email addresses, and the Concourse and
-        # GitHub webhook payloads.  Set explicitly so the choice is findable
-        # here rather than in a dependency's defaults.
-        max_request_body_size="small",
+        # sentry-sdk 3 collects user info, cookies, request bodies, SQL params
+        # and task args by default.  This is the migration guide's block for
+        # restoring send_default_pii=False, with cookies off because 2.x sent
+        # none.  It sends no request bodies at all
+        # (RequestExtractor.extract_into_event checks http_bodies), since 3.x
+        # dropped the EventScrubber that used to filter password and token
+        # fields out of them.  stack_frame_variables in denylist mode replaces
+        # that scrubber for frame locals.  Its built-in terms cover 2.x's list
+        # except the names below.
+        data_collection={
+            "user_info": False,
+            "http_bodies": [],
+            "graphql": {"document": False, "variables": False},
+            "gen_ai": {"inputs": False, "outputs": False},
+            "mcp": {"inputs": False, "outputs": False},
+            "database_query_data": False,
+            "queues": False,
+            "http_headers": {
+                "request": {
+                    "mode": "denylist",
+                    "terms": ["forwarded", "-ip", "remote-", "via", "-user"],
+                },
+            },
+            "cookies": {"mode": "off"},
+            "url_query_params": {
+                "mode": "denylist",
+                "terms": ["forwarded", "-ip", "remote-", "via", "-user"],
+            },
+            "stack_frame_variables": {
+                "mode": "denylist",
+                "terms": [
+                    "cookie",
+                    "ip_address",
+                    "remote_addr",
+                    "x_forwarded_for",
+                    "x_real_ip",
+                ],
+            },
+        },
+        # 3.x defaults to True, which adds the current stack to logged messages
+        # and regroups them in Sentry by stack instead of by message.
+        attach_stacktrace=False,
+        # 3.x turns this on by default.  2.x did not report unraisable
+        # exceptions (from __del__ or garbage collection).
+        disabled_integrations=[UnraisablehookIntegration()],
         integrations=[
             DjangoIntegration(),
             CeleryIntegration(),
-            LoggingIntegration(level=log_level),
+            # In 3.x, level is the Sentry Logs level and event_level defaults
+            # to None.  This keeps 2.x's split: events at ERROR, breadcrumbs at
+            # log_level, and no Sentry Logs.
+            LoggingIntegration(
+                level=None,
+                event_level=logging.ERROR,
+                breadcrumb_level=log_level,
+            ),
         ],
     )
 
