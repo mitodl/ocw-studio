@@ -30,11 +30,6 @@ jest.mock("./SortableSelect", () => {
           {props.value?.map((item: any) => (
             <span key={item.id} data-testid={`sortable-item-${item.id}`}>
               {item.title}
-              {item.subtitle ? (
-                <small data-testid={`sortable-subtitle-${item.id}`}>
-                  {item.subtitle}
-                </small>
-              ) : null}
             </span>
           ))}
           <button
@@ -204,7 +199,7 @@ describe("WebsiteCollectionField", () => {
     expect(container.textContent).not.toContain("Fall 2005")
   })
 
-  it("shows term + year as a subtitle on the selected chips", async () => {
+  it("leaves the selected chips as the plain title", async () => {
     const course = makeWebsiteDetail({
       title: "Introduction to Linguistics",
       term: "Fall",
@@ -219,17 +214,18 @@ describe("WebsiteCollectionField", () => {
       loadOptions: jest.fn().mockResolvedValue({ options: [] }),
     })
 
+    const value = [{ id: course.url_path as string, title: course.title }]
     helper.render(
       <WebsiteCollectionField
         onChange={onChange}
         name="test-site-collection"
-        value={[{ id: course.url_path as string, title: course.title }]}
+        value={value}
       />,
     )
     await waitFor(() => {
-      const chip = capturedSortableSelectProps?.value?.[0]
-      expect(chip?.subtitle).toBe("Fall 2005")
+      expect(capturedSortableSelectProps).not.toBeNull()
     })
+    expect(capturedSortableSelectProps.value).toStrictEqual(value)
   })
 
   it("termYearText joins term and year, and falls back to empty when missing", () => {

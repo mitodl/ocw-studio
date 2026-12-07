@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react"
+import React, { useCallback, useEffect, useState } from "react"
 
 import SortableSelect, { SortableItem } from "./SortableSelect"
 import { Option } from "./SelectField"
@@ -8,12 +8,6 @@ interface Props {
   name: string
   onChange: (event: any) => void
   value: SortableItem[]
-}
-
-interface WebsiteInfo {
-  title: string
-  term?: string | null
-  year?: string | null
 }
 
 /**
@@ -55,15 +49,12 @@ export function renderCourseOptionLabel(
 export default function WebsiteCollectionField(props: Props): JSX.Element {
   const { name, onChange, value } = props
 
-  const [websiteMap, setWebsiteMap] = useState<Map<string, WebsiteInfo>>(
-    new Map(value.map((item) => [item.id, { title: item.title }])),
+  const [websiteMap, setWebsiteMap] = useState<Map<string, string>>(
+    new Map(value.map((item) => [item.id, item.title])),
   )
 
   /**
    * A little shim where we make a fake event 🤫
-   *
-   * Note we persist the *clean* course title (not the term/year display text)
-   * so the saved content isn't polluted with display-only text.
    */
   const onChangeShim = useCallback(
     (value: string[]) => {
@@ -72,7 +63,7 @@ export default function WebsiteCollectionField(props: Props): JSX.Element {
           name: name.replace(/\.content$/, ""),
           value: value.map((id) => ({
             id,
-            title: websiteMap.get(id)?.title ?? id,
+            title: websiteMap.get(id) ?? id,
           })),
         },
       }
@@ -86,8 +77,8 @@ export default function WebsiteCollectionField(props: Props): JSX.Element {
   useEffect(() => {
     setWebsiteMap((cur) => {
       const newMap = new Map(cur)
-      options.forEach(({ value, label, term, year }) => {
-        newMap.set(value, { title: label, term, year })
+      options.forEach(({ value, label }) => {
+        newMap.set(value, label)
       })
       return newMap
     })
@@ -100,25 +91,10 @@ export default function WebsiteCollectionField(props: Props): JSX.Element {
     [value],
   )
 
-  // Show term + year alongside the title on the selected chips. This is
-  // display-only: the saved value keeps the clean title (via onChangeShim), and
-  // the term/year are looked up live from the loaded options rather than stored.
-  const displayValue = useMemo(
-    () =>
-      value.map((item) => {
-        const info = websiteMap.get(item.id)
-        return {
-          ...item,
-          subtitle: termYearText(info?.term, info?.year),
-        }
-      }),
-    [value, websiteMap],
-  )
-
   return (
     <SortableSelect
       name={name}
-      value={displayValue}
+      value={value}
       onChange={onChangeShim}
       options={options}
       defaultOptions={options}

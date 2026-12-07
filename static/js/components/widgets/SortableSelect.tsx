@@ -17,8 +17,6 @@ export interface SortableItem {
   id: string
   // title, used to display a sortable entry in the list
   title: string
-  // optional secondary line shown under the title (e.g. a course's term + year)
-  subtitle?: string
 }
 
 interface Props {
@@ -170,7 +168,6 @@ export default function SortableSelect(props: Props) {
           <SortableItemComponent
             key={item.id}
             title={item.title}
-            subtitle={item.subtitle}
             id={item.id}
             item={item.id}
             deleteItem={deleteItem}
