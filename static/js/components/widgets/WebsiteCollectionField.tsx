@@ -20,8 +20,23 @@ export function courseDetailsText(
   term?: string | null,
   year?: string | null,
 ): string {
-  const termYear = [term, year].filter(Boolean).join(" ")
-  return [courseNumber, termYear].filter(Boolean).join(" · ")
+  return [courseNumber, termYearText(term, year)].filter(Boolean).join(" · ")
+}
+
+/**
+ * An option's full text (e.g. "System Safety, 16.63J, Spring 2016"), which
+ * screen readers announce as the option is focused or selected. The commas
+ * make them pause between the parts.
+ */
+export function courseOptionText(option: Option): string {
+  const { label, courseNumber, term, year } = option as WebsiteOption
+  return [label, courseNumber, termYearText(term, year)]
+    .filter(Boolean)
+    .join(", ")
+}
+
+function termYearText(term?: string | null, year?: string | null): string {
+  return [term, year].filter(Boolean).join(" ")
 }
 
 /**
@@ -103,6 +118,7 @@ export default function WebsiteCollectionField(props: Props): JSX.Element {
       loadOptions={loadOptions}
       isOptionDisabled={isOptionDisabled}
       formatOptionLabel={renderCourseOptionLabel}
+      getOptionLabel={courseOptionText}
     />
   )
 }

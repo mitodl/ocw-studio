@@ -4,6 +4,7 @@ import { render, waitFor } from "@testing-library/react"
 import { IntegrationTestHelper } from "../../testing_utils"
 import WebsiteCollectionField, {
   courseDetailsText,
+  courseOptionText,
   renderCourseOptionLabel,
 } from "./WebsiteCollectionField"
 
@@ -227,6 +228,43 @@ describe("WebsiteCollectionField", () => {
       expect(capturedSortableSelectProps).not.toBeNull()
     })
     expect(capturedSortableSelectProps.value).toStrictEqual(value)
+  })
+
+  it("gives SortableSelect a getOptionLabel that includes the course details, for screen readers", async () => {
+    const [option] = websiteHooks.formatWebsiteOptions(
+      [
+        makeWebsiteDetail({
+          title: "System Safety",
+          course_number: "16.63J",
+          term: "Spring",
+          year: "2016",
+        }),
+      ],
+      "url_path",
+    )
+    useWebsiteSelectOptions.mockReturnValue({
+      options: [option],
+      loadOptions: jest.fn().mockResolvedValue({ options: [] }),
+    })
+    helper.render(
+      <WebsiteCollectionField
+        onChange={onChange}
+        name="test-site-collection"
+        value={[]}
+      />,
+    )
+    await waitFor(() => {
+      expect(capturedSortableSelectProps).not.toBeNull()
+    })
+    expect(capturedSortableSelectProps.getOptionLabel(option)).toBe(
+      "System Safety, 16.63J, Spring 2016",
+    )
+  })
+
+  it("courseOptionText is the title alone when a course has no details", () => {
+    expect(courseOptionText({ label: "System Safety", value: "x" })).toBe(
+      "System Safety",
+    )
   })
 
   it("courseDetailsText joins course number and term/year, skipping what's missing", () => {

@@ -35,6 +35,8 @@ interface Props {
     option: Option,
     meta: { context: "menu" | "value" },
   ) => React.ReactNode
+  // an option's text as screen readers announce it (react-select getOptionLabel)
+  getOptionLabel?: (option: Option) => string
 }
 
 export default function SortableSelect(props: Props) {
@@ -49,6 +51,7 @@ export default function SortableSelect(props: Props) {
     isOptionDisabled,
     cacheUniques,
     formatOptionLabel,
+    getOptionLabel,
   } = props
 
   const [focusedContent, setFocusedContent] = useState<string | undefined>(
@@ -148,6 +151,7 @@ export default function SortableSelect(props: Props) {
           classNamePrefix={classNamePrefix}
           cacheUniques={cacheUniques}
           formatOptionLabel={formatOptionLabel}
+          getOptionLabel={getOptionLabel}
         />
         {!quickAdd ? (
           <button
