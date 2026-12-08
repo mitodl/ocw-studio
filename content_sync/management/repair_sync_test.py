@@ -10,7 +10,7 @@ from threading import Thread
 from uuid import uuid4
 
 import pytest
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import OperationalError, connection, transaction
 from django.db.models.signals import pre_save
 from django.test import TestCase
@@ -26,6 +26,7 @@ from content_sync.serializers import serialize_content_to_file
 from content_sync.tasks import sync_unsynced_websites
 from content_sync.utils import get_destination_filepath
 from gdrive_sync.factories import DriveFileFactory
+from users.factories import UserFactory
 from videos.constants import DESTINATION_ARCHIVE
 from videos.factories import VideoFactory, VideoFileFactory
 from videos.tasks import populate_video_file_size
@@ -49,6 +50,12 @@ def _run_repair(*args, **options):
         call_command(*args, **options)
 
 
+def _assert_sync_queued(sync_task, commit_user, content_ids):
+    sync_task.assert_called_once_with(
+        create_backends=True, commit_user_id=commit_user.pk, content_ids=content_ids
+    )
+
+
 def _mark_synced(content):
     state = content.content_sync_state
     state.synced_checksum = state.current_checksum
@@ -65,6 +72,12 @@ def sync_task(db, settings, mocker):
     """Enable backend sync and capture the queued content IDs."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     return mocker.patch("content_sync.tasks.sync_unsynced_websites.delay")
+
+
+@pytest.fixture
+def commit_user(db):
+    """Create an active Studio user to run the repair."""
+    return UserFactory.create()
 
 
 @pytest.fixture
@@ -175,7 +188,9 @@ def test_save_from_another_thread_stays_out_of_scope(committed_content):
     assert repair.prepare_sync() == []
 
 
-def test_unchanged_save_with_stale_sync_checksum_leaves_an_empty_scope(sync_task):
+def test_unchanged_save_with_stale_sync_checksum_leaves_an_empty_scope(
+    sync_task, commit_user
+):
     """Refreshing a checksum left stale by a bulk edit is not a content repair."""
     content = WebsiteContentFactory.create(markdown="Original")
     WebsiteContent.objects.filter(pk=content.pk).update(markdown="Earlier bulk edit")
@@ -185,13 +200,13 @@ def test_unchanged_save_with_stale_sync_checksum_leaves_an_empty_scope(sync_task
 
     with (
         TestCase.captureOnCommitCallbacks(execute=True),
-        sync_repaired_content(StringIO(), enabled=True),
+        sync_repaired_content(StringIO(), enabled=True, user_email=commit_user.email),
     ):
         content.save()
 
     content.content_sync_state.refresh_from_db()
     assert content.content_sync_state.current_checksum == checksum
-    sync_task.assert_called_once_with(create_backends=True, content_ids=[])
+    _assert_sync_queued(sync_task, commit_user, [])
 
 
 @pytest.mark.parametrize(
@@ -200,7 +215,7 @@ def test_unchanged_save_with_stale_sync_checksum_leaves_an_empty_scope(sync_task
     ids=["unchanged-full-save", "unchanged-partial-save", "changed-partial-save"],
 )
 def test_sync_scope_with_a_concurrent_edit(
-    update_fields, repair_metadata, sync_task, mocker
+    update_fields, repair_metadata, sync_task, commit_user, mocker
 ):
     """Select a row only when the repair's own SQL write changed its content."""
     content = WebsiteContentFactory.create(markdown="Original", metadata={})
@@ -218,36 +233,34 @@ def test_sync_scope_with_a_concurrent_edit(
     mocker.patch.object(api, "upsert_content_sync_state", side_effect=upsert_after_edit)
     with (
         TestCase.captureOnCommitCallbacks(execute=True),
-        sync_repaired_content(StringIO(), enabled=True),
+        sync_repaired_content(StringIO(), enabled=True, user_email=commit_user.email),
     ):
         content.save(update_fields=update_fields)
 
     content.refresh_from_db()
     assert content.markdown == "Concurrent edit"
     assert content.metadata == repair_metadata
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[content.pk] if repair_metadata else []
-    )
+    _assert_sync_queued(sync_task, commit_user, [content.pk] if repair_metadata else [])
 
 
-def test_new_content_saved_twice_is_synced(sync_task):
+def test_new_content_saved_twice_is_synced(sync_task, commit_user):
     """A second save must not make a row created by the repair look unchanged."""
     with (
         TestCase.captureOnCommitCallbacks(execute=True),
-        sync_repaired_content(StringIO(), enabled=True),
+        sync_repaired_content(StringIO(), enabled=True, user_email=commit_user.email),
     ):
         content = WebsiteContentFactory.create()
         content.save()
-    sync_task.assert_called_once_with(create_backends=True, content_ids=[content.pk])
+    _assert_sync_queued(sync_task, commit_user, [content.pk])
 
 
-def test_reverted_and_rolled_back_writes_leave_an_empty_scope(sync_task):
+def test_reverted_and_rolled_back_writes_leave_an_empty_scope(sync_task, commit_user):
     """Transient changes must not pull pre-existing dirty content into the sync."""
     reverted = WebsiteContentFactory.create(markdown="Original")
     rolled_back = WebsiteContentFactory.create()
     with (
         TestCase.captureOnCommitCallbacks(execute=True),
-        sync_repaired_content(StringIO(), enabled=True),
+        sync_repaired_content(StringIO(), enabled=True, user_email=commit_user.email),
     ):
         reverted.markdown = "Temporary"
         reverted.save()
@@ -257,7 +270,7 @@ def test_reverted_and_rolled_back_writes_leave_an_empty_scope(sync_task):
             rolled_back.markdown = "Temporary"
             rolled_back.save()
             transaction.set_rollback(True)
-    sync_task.assert_called_once_with(create_backends=True, content_ids=[])
+    _assert_sync_queued(sync_task, commit_user, [])
 
 
 def test_reverted_write_includes_a_synced_intermediate_version(committed_content):
@@ -281,6 +294,111 @@ def test_reverted_write_includes_a_synced_intermediate_version(committed_content
 
 
 @pytest.mark.parametrize(
+    ("command_args", "command_options"),
+    [
+        pytest.param(
+            ("markdown_cleanup", "broken_metadata_link_fix"),
+            {"commit": True},
+            id="markdown-cleanup",
+        ),
+        pytest.param(
+            ("fix_file_urls",), {"commit": True, "prefix": "courses"}, id="file-urls"
+        ),
+        pytest.param(("backpopulate_video_downloads",), {}, id="video-downloads"),
+    ],
+)
+@pytest.mark.parametrize(
+    "email",
+    [None, "", "unknown@example.com", "inactive@example.com"],
+    ids=["missing", "blank", "unknown", "inactive"],
+)
+def test_repair_rejects_invalid_user_before_side_effects(
+    command_args, command_options, email, sync_task, mocker
+):
+    """Invalid attribution prevents content edits, archive moves, and the sync."""
+    UserFactory.create(email="inactive@example.com", is_active=False)
+    site = WebsiteFactory.create()
+    description = "[Handout](/legacy/handout)"
+    page = WebsiteContentFactory.create(
+        website=site, metadata={"description": description}
+    )
+    resource = WebsiteContentFactory.create(
+        website=site,
+        type=CONTENT_TYPE_RESOURCE,
+        file="courses/handout.pdf",
+        dirpath="content/resource",
+        filename="handout",
+        is_page_content=True,
+    )
+    video = VideoFactory.create(website=site)
+    archive_key = "original/lecture_360p_16_9.mp4"
+    video_file = VideoFileFactory.create(
+        video=video, destination=DESTINATION_ARCHIVE, s3_key=archive_key
+    )
+    DriveFileFactory.create(website=site, video=video, resource=resource)
+    bucket = mocker.patch(
+        "websites.management.commands.fix_file_urls.get_boto3_resource"
+    ).return_value.Bucket.return_value
+    bucket.objects.filter.return_value = [f"courses/{site.name}/handout.pdf"]
+    move = mocker.patch("videos.api.move_s3_object")
+    mocker.patch("videos.api.get_boto3_resource")
+    mocker.patch("videos.api.fetch_content_file_size", return_value=123)
+
+    options = {**command_options, "filter": site.name}
+    if email is not None:
+        options["user"] = email
+    with pytest.raises(CommandError, match=r"--user must be.*active Studio user"):
+        _run_repair(*command_args, **options)
+
+    page.refresh_from_db()
+    resource.refresh_from_db()
+    video_file.refresh_from_db()
+    assert page.metadata["description"] == description
+    assert resource.file.name == "courses/handout.pdf"
+    assert video_file.s3_key == archive_key
+    move.assert_not_called()
+    sync_task.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["dry-run", "skip-sync", "no-backend"])
+def test_markdown_cleanup_runs_without_user_when_sync_is_disabled(
+    mode, sync_task, settings, tmp_path
+):
+    """Reporting and local edits do not need a commit author."""
+    site = WebsiteFactory.create()
+    original = "[Handout](/legacy/handout)"
+    page = WebsiteContentFactory.create(
+        website=site, metadata={"description": original}
+    )
+    WebsiteContentFactory.create(
+        website=site,
+        type=CONTENT_TYPE_RESOURCE,
+        dirpath="content/resource",
+        filename="handout",
+        is_page_content=True,
+    )
+    if mode == "no-backend":
+        settings.CONTENT_SYNC_BACKEND = ""
+    commit = mode != "dry-run"
+    report = tmp_path / "cleanup.csv"
+    _run_repair(
+        "markdown_cleanup",
+        "broken_metadata_link_fix",
+        filter=site.name,
+        limit=1,
+        commit=commit,
+        skip_sync=mode == "skip-sync",
+        out=str(report),
+    )
+
+    page.refresh_from_db()
+    expected = f"[Handout](/{site.url_path}/resource/handout)" if commit else original
+    assert page.metadata["description"] == expected
+    assert report.exists()
+    sync_task.assert_not_called()
+
+
+@pytest.mark.parametrize(
     ("alias", "old_path"),
     [
         ("broken_metadata_link_fix", "/old/section/handout"),
@@ -288,13 +406,14 @@ def test_reverted_write_includes_a_synced_intermediate_version(committed_content
     ],
 )
 def test_markdown_cleanup_syncs_target_of_repaired_metadata_url(
-    alias, old_path, sync_task
+    alias, old_path, sync_task, commit_user
 ):
     """A filtered metadata repair can introduce a plain link to a never-synced resource."""
     site = WebsiteFactory.create()
     page = WebsiteContentFactory.create(
         website=site,
         metadata={"description": f"[Handout]({old_path}#details)"},
+        updated_by=site.owner,
     )
     target = WebsiteContentFactory.create(
         website=site,
@@ -305,21 +424,27 @@ def test_markdown_cleanup_syncs_target_of_repaired_metadata_url(
     )
     WebsiteContentFactory.create(text_id=target.text_id)
 
-    _run_repair("markdown_cleanup", alias, filter=site.name, limit=1, commit=True)
+    _run_repair(
+        "markdown_cleanup",
+        alias,
+        filter=site.name,
+        limit=1,
+        commit=True,
+        user=commit_user.email,
+    )
 
     page.refresh_from_db()
     assert (
         page.metadata["description"]
         == f"[Handout](/{site.url_path}/resource/handout#details)"
     )
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[page.pk, target.pk]
-    )
+    assert page.updated_by_id == site.owner_id
+    _assert_sync_queued(sync_task, commit_user, [page.pk, target.pk])
 
 
 @pytest.mark.parametrize("edit", ["rename", "bulk_rename", "title"])
 def test_markdown_cleanup_syncs_plain_url_target_only_when_git_path_changed(
-    sync_task, edit
+    sync_task, commit_user, edit
 ):
     """A previously synced target needs a new Git file at the URL emitted by the rule."""
     site = WebsiteFactory.create()
@@ -348,6 +473,7 @@ def test_markdown_cleanup_syncs_plain_url_target_only_when_git_path_changed(
         filter=site.name,
         limit=1,
         commit=True,
+        user=commit_user.email,
     )
 
     page.refresh_from_db()
@@ -357,17 +483,15 @@ def test_markdown_cleanup_syncs_plain_url_target_only_when_git_path_changed(
     target.content_sync_state.refresh_from_db()
     assert target.content_sync_state.data[GIT_DATA_FILEPATH] == old_path
     if edit == "title":
-        sync_task.assert_called_once_with(create_backends=True, content_ids=[page.pk])
+        _assert_sync_queued(sync_task, commit_user, [page.pk])
     else:
         assert not target.content_sync_state.is_synced
-        sync_task.assert_called_once_with(
-            create_backends=True, content_ids=[page.pk, target.pk]
-        )
+        _assert_sync_queued(sync_task, commit_user, [page.pk, target.pk])
 
 
 @pytest.mark.parametrize("lookup", ["missing", "present", "error"])
 def test_markdown_cleanup_checks_destination_of_imported_target(
-    sync_task, mocker, settings, lookup
+    sync_task, commit_user, mocker, settings, lookup
 ):
     """An imported target needs syncing only if its newly referenced file is missing."""
     site = WebsiteFactory.create()
@@ -409,6 +533,7 @@ def test_markdown_cleanup_checks_destination_of_imported_target(
         filter=site.name,
         limit=1,
         commit=True,
+        user=commit_user.email,
     )
     if lookup == "error":
         # Guessing here could sync the handout's unrelated pending edit.
@@ -425,13 +550,16 @@ def test_markdown_cleanup_checks_destination_of_imported_target(
         page.metadata["description"] == f"[Handout](/{site.url_path}/resource/handout)"
     )
     get_contents.assert_called_once_with(path, ref=settings.GIT_BRANCH_MAIN)
-    sync_task.assert_called_once_with(
-        create_backends=True,
-        content_ids=[page.pk, target.pk] if lookup == "missing" else [page.pk],
+    _assert_sync_queued(
+        sync_task,
+        commit_user,
+        [page.pk, target.pk] if lookup == "missing" else [page.pk],
     )
 
 
-def test_markdown_cleanup_syncs_target_whose_url_prefixes_an_existing_link(sync_task):
+def test_markdown_cleanup_syncs_target_whose_url_prefixes_an_existing_link(
+    sync_task, commit_user
+):
     """An existing link to handout-solutions must not hide the new link to handout."""
     site = WebsiteFactory.create()
     page = WebsiteContentFactory.create(
@@ -460,17 +588,18 @@ def test_markdown_cleanup_syncs_target_whose_url_prefixes_an_existing_link(sync_
         filter=site.name,
         limit=1,
         commit=True,
+        user=commit_user.email,
     )
 
     page.refresh_from_db()
     description = page.metadata["description"]
     assert f"[Handout](/{site.url_path}/resource/handout)" in description
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[page.pk, handout.pk]
-    )
+    _assert_sync_queued(sync_task, commit_user, [page.pk, handout.pk])
 
 
-def test_markdown_cleanup_syncs_target_of_a_link_with_an_empty_label(sync_task):
+def test_markdown_cleanup_syncs_target_of_a_link_with_an_empty_label(
+    sync_task, commit_user
+):
     """The generated resource_link has an empty title and still names its target."""
     site = WebsiteFactory.create()
     page = WebsiteContentFactory.create(website=site, markdown="[](/legacy/handout)")
@@ -488,17 +617,18 @@ def test_markdown_cleanup_syncs_target_of_a_link_with_an_empty_label(sync_task):
         filter=site.name,
         limit=1,
         commit=True,
+        user=commit_user.email,
     )
 
     page.refresh_from_db()
     assert page.markdown == f'{{{{% resource_link "{handout.text_id}" "" %}}}}'
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[page.pk, handout.pk]
-    )
+    _assert_sync_queued(sync_task, commit_user, [page.pk, handout.pk])
 
 
 @pytest.mark.parametrize("metadata", [True, False], ids=["metadata", "markdown"])
-def test_markdown_cleanup_syncs_only_emitted_nested_references(sync_task, metadata):
+def test_markdown_cleanup_syncs_only_emitted_nested_references(
+    sync_task, commit_user, metadata
+):
     """The outer link is repaired while its image label keeps the legacy URL."""
     site = WebsiteFactory.create()
     original = "[![Preview](/legacy/thumbnail)](/legacy/handout)"
@@ -520,7 +650,14 @@ def test_markdown_cleanup_syncs_only_emitted_nested_references(sync_task, metada
     }
     page.save()
     alias = "broken_metadata_link_fix" if metadata else "broken_markdown_link_fix"
-    _run_repair("markdown_cleanup", alias, filter=site.name, limit=1, commit=True)
+    _run_repair(
+        "markdown_cleanup",
+        alias,
+        filter=site.name,
+        limit=1,
+        commit=True,
+        user=commit_user.email,
+    )
 
     page.refresh_from_db()
     saved = page.metadata["description"] if metadata else page.markdown
@@ -528,9 +665,7 @@ def test_markdown_cleanup_syncs_only_emitted_nested_references(sync_task, metada
     assert (
         f"/{site.url_path}/resource/handout" if metadata else handout.text_id
     ) in saved
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[page.pk, handout.pk]
-    )
+    _assert_sync_queued(sync_task, commit_user, [page.pk, handout.pk])
 
 
 @pytest.mark.parametrize(
@@ -563,7 +698,7 @@ def test_markdown_cleanup_syncs_only_emitted_nested_references(sync_task, metada
 )
 @pytest.mark.parametrize("previously_synced", [False, True])
 def test_markdown_cleanup_syncs_source_and_required_resources(  # noqa: PLR0913, PLR0917
-    alias, fields, previously_synced, settings, mocker, sync_task
+    alias, fields, previously_synced, settings, mocker, sync_task, commit_user
 ):
     """New references need their targets in Git, including reused resources."""
     mocker.patch("external_resources.signals.submit_url_to_wayback_task.delay")
@@ -595,7 +730,12 @@ def test_markdown_cleanup_syncs_source_and_required_resources(  # noqa: PLR0913,
         reused.title = "An earlier edit"
         reused.save()
 
-    options = {"commit": True, "limit": 1, "filter": website.name}
+    options = {
+        "commit": True,
+        "limit": 1,
+        "filter": website.name,
+        "user": commit_user.email,
+    }
     _run_repair("markdown_cleanup", alias, **options)
     new = WebsiteContent.objects.get(
         website=website, metadata__external_url="https://example.org/new"
@@ -603,15 +743,15 @@ def test_markdown_cleanup_syncs_source_and_required_resources(  # noqa: PLR0913,
     expected_ids = (
         [source.pk, new.pk] if previously_synced else [source.pk, reused.pk, new.pk]
     )
-    sync_task.assert_called_once_with(create_backends=True, content_ids=expected_ids)
+    _assert_sync_queued(sync_task, commit_user, expected_ids)
 
     sync_task.reset_mock()
     _run_repair("markdown_cleanup", alias, **options)
-    sync_task.assert_called_once_with(create_backends=True, content_ids=[])
+    _assert_sync_queued(sync_task, commit_user, [])
 
 
 def test_markdown_cleanup_syncs_resource_reused_by_a_nested_nav_item(
-    settings, mocker, sync_task
+    settings, mocker, sync_task, commit_user
 ):
     """Rewriting the child's parent must not hide the resource the child reuses."""
     mocker.patch("external_resources.signals.submit_url_to_wayback_task.delay")
@@ -651,6 +791,7 @@ def test_markdown_cleanup_syncs_resource_reused_by_a_nested_nav_item(
         "nav_item_to_external_resource",
         filter=website.name,
         commit=True,
+        user=commit_user.email,
     )
 
     parent = WebsiteContent.objects.get(
@@ -661,12 +802,10 @@ def test_markdown_cleanup_syncs_resource_reused_by_a_nested_nav_item(
         "identifier": str(reused.text_id),
         "parent": str(parent.text_id),
     }
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[source.pk, reused.pk, parent.pk]
-    )
+    _assert_sync_queued(sync_task, commit_user, [source.pk, reused.pk, parent.pk])
 
 
-def test_markdown_cleanup_uses_the_site_of_a_repaired_plain_url(sync_task):
+def test_markdown_cleanup_uses_the_site_of_a_repaired_plain_url(sync_task, commit_user):
     """A cross-site URL identifies its own target even when the source has the same UUID."""
     source_site = WebsiteFactory.create()
     target = WebsiteContentFactory.create(
@@ -686,16 +825,17 @@ def test_markdown_cleanup_uses_the_site_of_a_repaired_plain_url(sync_task):
         filter=source_site.name,
         limit=1,
         commit=True,
+        user=commit_user.email,
     )
 
     page.refresh_from_db()
     assert page.metadata["description"] == f"[Handout]({path})"
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[target.pk, page.pk]
-    )
+    _assert_sync_queued(sync_task, commit_user, [target.pk, page.pk])
 
 
-def test_markdown_cleanup_syncs_only_new_gallery_references_on_the_same_site(sync_task):
+def test_markdown_cleanup_syncs_only_new_gallery_references_on_the_same_site(
+    sync_task, commit_user
+):
     """The same UUID on another site and existing page references stay out."""
     site = WebsiteFactory.create()
     image = WebsiteContentFactory.create(
@@ -715,26 +855,29 @@ def test_markdown_cleanup_syncs_only_new_gallery_references_on_the_same_site(syn
     )
 
     _run_repair(
-        "markdown_cleanup", "image_gallery_item_uuid", filter=site.name, commit=True
+        "markdown_cleanup",
+        "image_gallery_item_uuid",
+        filter=site.name,
+        commit=True,
+        user=commit_user.email,
     )
 
     page.refresh_from_db()
     assert f'uuid="{image.text_id}"' in page.markdown
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[image.pk, page.pk]
-    )
+    _assert_sync_queued(sync_task, commit_user, [image.pk, page.pk])
 
 
-@pytest.mark.parametrize(
-    ("commit", "skip_sync"), [(True, False), (False, False), (True, True)]
-)
-def test_fix_file_urls_syncs_only_saved_paths(
-    commit, skip_sync, sync_task, mocker, tmp_path
+@pytest.mark.parametrize("mode", ["sync", "dry-run", "skip-sync", "no-backend"])
+def test_fix_file_urls_syncs_only_saved_paths(  # noqa: PLR0913, PLR0917
+    mode, sync_task, commit_user, mocker, tmp_path, settings
 ):
     """Report every candidate, syncing only verified paths saved in commit mode."""
     website = WebsiteFactory.create()
     repaired = WebsiteContentFactory.create(
-        website=website, type=CONTENT_TYPE_RESOURCE, file="courses/found.pdf"
+        website=website,
+        type=CONTENT_TYPE_RESOURCE,
+        file="courses/found.pdf",
+        updated_by=website.owner,
     )
     missing = WebsiteContentFactory.create(
         website=website, type=CONTENT_TYPE_RESOURCE, file="courses/missing.pdf"
@@ -747,31 +890,39 @@ def test_fix_file_urls_syncs_only_saved_paths(
     bucket.objects.filter.side_effect = lambda *, Prefix: (
         [new_path] if Prefix == new_path else []
     )
+    if mode == "no-backend":
+        settings.CONTENT_SYNC_BACKEND = ""
+    commit = mode != "dry-run"
+    user_option = {"user": commit_user.email} if mode == "sync" else {}
     report = tmp_path / "paths.csv"
     _run_repair(
         "fix_file_urls",
         prefix="courses",
         filter=website.short_id,
         commit=commit,
-        skip_sync=skip_sync,
+        skip_sync=mode == "skip-sync",
         out=str(report),
+        **user_option,
     )
 
     repaired.refresh_from_db()
     assert repaired.file.name == (new_path if commit else "courses/found.pdf")
+    assert repaired.updated_by_id == website.owner_id
     with report.open() as input_file:
         assert {
             row["content"]: row["exists"] for row in csv.DictReader(input_file)
         } == {repaired.text_id: "True", missing.text_id: "False"}
-    if commit and not skip_sync:
-        sync_task.assert_called_once_with(
-            create_backends=True, content_ids=[repaired.pk]
-        )
+    if mode == "sync":
+        _assert_sync_queued(sync_task, commit_user, [repaired.pk])
         sync_task.reset_mock()
         _run_repair(
-            "fix_file_urls", prefix="courses", filter=website.short_id, commit=True
+            "fix_file_urls",
+            prefix="courses",
+            filter=website.short_id,
+            commit=True,
+            user=commit_user.email,
         )
-        sync_task.assert_called_once_with(create_backends=True, content_ids=[])
+        _assert_sync_queued(sync_task, commit_user, [])
     else:
         sync_task.assert_not_called()
 
@@ -781,7 +932,7 @@ def test_fix_file_urls_syncs_only_saved_paths(
     [("video_captions_resources", False), ("video_transcript_resources", True)],
 )
 def test_fix_file_urls_syncs_videos_with_changed_published_paths(
-    field, pending_edit, sync_task, mocker
+    field, pending_edit, sync_task, commit_user, mocker
 ):
     """Only linked videos in the same site need their front matter regenerated."""
     site = WebsiteFactory.create(name="test-course", url_path="courses/test-course")
@@ -825,11 +976,15 @@ def test_fix_file_urls_syncs_videos_with_changed_published_paths(
     ).return_value.Bucket.return_value
     bucket.objects.filter.return_value = ["courses/test-course/lecture.pdf"]
 
-    _run_repair("fix_file_urls", prefix="courses", filter=site.name, commit=True)
+    options = {
+        "prefix": "courses",
+        "filter": site.name,
+        "commit": True,
+        "user": commit_user.email,
+    }
+    _run_repair("fix_file_urls", **options)
 
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[resource.pk, video.pk]
-    )
+    _assert_sync_queued(sync_task, commit_user, [resource.pk, video.pk])
     video.refresh_from_db()
     assert "/courses/test-course/lecture.pdf" in serialize_content_to_file(
         config, video
@@ -856,12 +1011,12 @@ def test_fix_file_urls_syncs_videos_with_changed_published_paths(
     assert "/courses/test-course/lecture.pdf" in files["content/resource/video.md"]
 
     sync_task.reset_mock()
-    _run_repair("fix_file_urls", prefix="courses", filter=site.name, commit=True)
-    sync_task.assert_called_once_with(create_backends=True, content_ids=[])
+    _run_repair("fix_file_urls", **options)
+    _assert_sync_queued(sync_task, commit_user, [])
 
 
 def test_backpopulate_video_downloads_syncs_writes_before_a_caught_error(
-    sync_task, mocker
+    sync_task, commit_user, mocker
 ):
     """An S3 move alone is insufficient, but a saved 3Play transcript belongs in the repair."""
     website = WebsiteFactory.create(starter__slug="ocw-course-v2")
@@ -906,36 +1061,48 @@ def test_backpopulate_video_downloads_syncs_writes_before_a_caught_error(
     )
 
     stderr = StringIO()
-    _run_repair("backpopulate_video_downloads", filter=website.name, stderr=stderr)
+    _run_repair(
+        "backpopulate_video_downloads",
+        filter=website.name,
+        stderr=stderr,
+        user=commit_user.email,
+    )
 
     assert "caption unavailable" in stderr.getvalue()
     assert without_resource.source_key in stderr.getvalue()
     transcript = WebsiteContent.objects.get(
         website=website, filename="yt1_transcript_pdf"
     )
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[resource.pk, transcript.pk]
-    )
+    _assert_sync_queued(sync_task, commit_user, [resource.pk, transcript.pk])
 
     threeplay.return_value = {"data": []}
     sync_task.reset_mock()
-    _run_repair("backpopulate_video_downloads", filter=website.name)
-    sync_task.assert_called_once_with(create_backends=True, content_ids=[])
+    _run_repair(
+        "backpopulate_video_downloads", filter=website.name, user=commit_user.email
+    )
+    _assert_sync_queued(sync_task, commit_user, [])
 
 
 @pytest.mark.parametrize(
-    ("initial_size", "archive_size", "skip_sync", "expected_change"),
+    ("initial_size", "archive_size", "mode", "expected_change"),
     [
-        (50, 200, False, True),
-        (100, 200, False, True),
-        (100, 100, False, False),
-        (200, 200, False, False),
-        (100, 200, True, False),
+        pytest.param(50, 200, "sync", True, id="both-change"),
+        pytest.param(100, 200, "sync", True, id="worker-only"),
+        pytest.param(100, 100, "sync", False, id="no-change"),
+        pytest.param(200, 200, "sync", False, id="worker-reverts"),
+        pytest.param(100, 200, "skip-sync", False, id="skip-sync"),
+        pytest.param(100, 200, "no-backend", False, id="no-backend"),
     ],
-    ids=["both-change", "worker-only", "no-change", "worker-reverts", "skip-sync"],
 )
 def test_backpopulate_waits_for_worker_before_git_sync(  # noqa: PLR0913, PLR0917
-    initial_size, archive_size, skip_sync, expected_change, sync_task, mocker
+    initial_size,
+    archive_size,
+    mode,
+    expected_change,
+    sync_task,
+    commit_user,
+    mocker,
+    settings,
 ):
     """The only Git write includes the final size, even if the worker finishes last."""
     site = WebsiteFactory.create()
@@ -977,31 +1144,37 @@ def test_backpopulate_waits_for_worker_before_git_sync(  # noqa: PLR0913, PLR091
 
     sync_task.side_effect = run_sync
     stderr = StringIO()
+    if mode == "no-backend":
+        settings.CONTENT_SYNC_BACKEND = ""
+    user_option = {"user": commit_user.email} if mode == "sync" else {}
     _run_repair(
         "backpopulate_video_downloads",
         filter=site.name,
-        skip_sync=skip_sync,
+        skip_sync=mode == "skip-sync",
         stderr=stderr,
+        **user_option,
     )
     assert "3Play unavailable" in stderr.getvalue()
     queued.assert_called_once()
-    if skip_sync:
+    if mode != "sync":
         result.get.assert_not_called()
         result.get()  # Deliver the ordinary background size update.
         sync_task.assert_not_called()
     else:
         result.get.assert_called_once_with(propagate=False)
-        sync_task.assert_called_once_with(
-            create_backends=True, content_ids=[resource.pk] if expected_change else []
+        _assert_sync_queued(
+            sync_task, commit_user, [resource.pk] if expected_change else []
         )
     if expected_change:
         commit.assert_called_once()
-        (element,), _ = commit.call_args.args
+        (element,), author = commit.call_args.args
         assert f"file_size: {archive_size}\n" in element._identity["content"]  # noqa: SLF001
+        assert author == commit_user
     else:
         commit.assert_not_called()
     resource.refresh_from_db()
     assert resource.metadata["file_size"] == archive_size
+    assert resource.updated_by_id == site.owner_id
 
 
 def _archive_video(site, filename, size):
@@ -1014,6 +1187,7 @@ def _archive_video(site, filename, size):
         dirpath="content/resource",
         filename=filename,
         is_page_content=True,
+        updated_by=site.owner,
         metadata={
             "resourcetype": "Video",
             "video_metadata": {"source": "youtube", "youtube_id": "video-1"},
@@ -1031,8 +1205,8 @@ def _archive_video(site, filename, size):
 @pytest.mark.parametrize(
     "propagate", [False, True], ids=["failed-result", "eager-exception"]
 )
-def test_failed_archive_worker_preserves_other_repairs(
-    sync_task, mocker, caplog, monkeypatch, propagate
+def test_failed_archive_worker_preserves_other_repairs(  # noqa: PLR0913, PLR0917
+    sync_task, commit_user, mocker, caplog, monkeypatch, propagate
 ):
     """Keep a command write made before a failed lookup and another worker's change."""
     site = WebsiteFactory.create()
@@ -1054,20 +1228,20 @@ def test_failed_archive_worker_preserves_other_repairs(
         return mocker.Mock(status_code=HTTPStatus.OK, headers={"Content-Length": "200"})
 
     mocker.patch("videos.tasks.requests.head", side_effect=head)
-    _run_repair("backpopulate_video_downloads", filter=site.name)
+    _run_repair(
+        "backpopulate_video_downloads", filter=site.name, user=commit_user.email
+    )
     failed.refresh_from_db()
     updated.refresh_from_db()
     assert failed.metadata["file_size"] == 100
     assert updated.metadata["file_size"] == 200
     assert f"deferred task for content {failed.pk}" in caplog.text
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[failed.pk, updated.pk]
-    )
+    _assert_sync_queued(sync_task, commit_user, [failed.pk, updated.pk])
 
 
 @pytest.mark.parametrize("rolled_back", [True, False])
 def test_video_save_queues_its_size_check_only_when_committed(
-    sync_task, mocker, rolled_back
+    sync_task, commit_user, mocker, rolled_back
 ):
     """A size check for a rolled-back save would run against a write that never was."""
     resource = WebsiteContent.objects.get(
@@ -1081,7 +1255,7 @@ def test_video_save_queues_its_size_check_only_when_committed(
     queued.return_value.get.return_value = None
     with (
         TestCase.captureOnCommitCallbacks(execute=True),
-        sync_repaired_content(StringIO(), enabled=True),
+        sync_repaired_content(StringIO(), enabled=True, user_email=commit_user.email),
         transaction.atomic(),
     ):
         resource.title = "Edited"
@@ -1089,9 +1263,7 @@ def test_video_save_queues_its_size_check_only_when_committed(
         transaction.set_rollback(rolled_back)
 
     assert queued.call_count == (0 if rolled_back else 1)
-    sync_task.assert_called_once_with(
-        create_backends=True, content_ids=[] if rolled_back else [resource.pk]
-    )
+    _assert_sync_queued(sync_task, commit_user, [] if rolled_back else [resource.pk])
 
 
 @pytest.mark.parametrize("archive_changed", [False, True])
