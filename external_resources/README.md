@@ -31,7 +31,7 @@ This document describes the workflow for validating external resources (link che
 
 This assumes that **Celery beat scheduler** is installed and enabled, which is required for the task scheduling.
 
-The frequency for **external resource checking** is set to once per week (`1/week`), as defined by the `CHECK_EXTERNAL_RESOURCE_STATUS_FREQUENCY` variable. All external resources, both new and existing, are validated weekly, regardless of their last status.
+**External resource checking** runs once per week, on the day and hour (UTC) set by the `CRON_CHECK_EXTERNAL_RESOURCES_DAYS` and `CRON_CHECK_EXTERNAL_RESOURCES_HOURS` variables. All external resources, both new and existing, are validated weekly, regardless of their last status.
 
 The **Wayback Machine integration** is enabled by default. Valid external resources are submitted for archiving as part of the external resource validation task. The system monitors the submission status and avoids resubmitting resources within a specified interval of `30` days, as defined by the `WAYBACK_SUBMISSION_INTERVAL_DAYS` variable.
 
@@ -174,8 +174,8 @@ To request removal of a URL from the Wayback Machine, email info@archive.org wit
 
 - **External Resource Checking:**
 
-  - The frequency of the external resource checking task is set using `CHECK_EXTERNAL_RESOURCE_STATUS_FREQUENCY` in [settings.py](/main/settings.py).
-  - The default value is 604800 seconds (1 week).
+  - The external resource checking task runs on a weekly crontab set by `CRON_CHECK_EXTERNAL_RESOURCES_DAYS` and `CRON_CHECK_EXTERNAL_RESOURCES_HOURS` in [settings.py](/main/settings.py).
+  - The default is Saturday at 05:00 UTC. A fixed time is used rather than an interval because beat does not keep its schedule across restarts, so an interval would start counting again after every deploy.
   - The task checks all external resources for availability regardless of their last status.
 
 - **Wayback Machine Status Updates:**

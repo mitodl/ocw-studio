@@ -8,6 +8,7 @@ import sys
 from unittest import mock
 
 import pytest
+from celery.schedules import crontab
 from django.conf import settings
 from django.core import mail
 from django.core.exceptions import ImproperlyConfigured
@@ -175,6 +176,27 @@ class TestSettings(TestCase):
             settings_vars["DEFAULT_DATABASE_CONFIG"]["DISABLE_SERVER_SIDE_CURSORS"]
             is False
         )
+
+    def test_check_external_resources_schedule(self):
+        """The broken link check runs at a fixed weekly time, so restarting beat doesn't postpone it"""
+        settings_vars = self.patch_settings(REQUIRED_SETTINGS)
+        entry = settings_vars["CELERY_BEAT_SCHEDULE"]["check-broken-external-urls"]
+        assert entry["schedule"] == crontab(minute=0, hour=5, day_of_week="sat")
+
+        settings_vars = self.patch_settings(
+            {
+                **REQUIRED_SETTINGS,
+                "CRON_CHECK_EXTERNAL_RESOURCES_DAYS": "mon",
+                "CRON_CHECK_EXTERNAL_RESOURCES_HOURS": "3",
+            }
+        )
+        entry = settings_vars["CELERY_BEAT_SCHEDULE"]["check-broken-external-urls"]
+        assert entry["schedule"] == crontab(minute=0, hour=3, day_of_week="mon")
+
+        settings_vars = self.patch_settings(
+            {**REQUIRED_SETTINGS, "CHECK_EXTERNAL_RESOURCE_TASK_STATUS": "False"}
+        )
+        assert "check-broken-external-urls" not in settings_vars["CELERY_BEAT_SCHEDULE"]
 
     def test_redis_max_connections(self):
         """Max connections for redis pool should be set to the default"""
