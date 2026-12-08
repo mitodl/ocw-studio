@@ -15,9 +15,13 @@ import { makeWebsiteDetail, makeWebsites } from "../../util/factories/websites"
 jest.mock("../../hooks/websites", () => ({
   ...jest.requireActual("../../hooks/websites"),
   useWebsiteSelectOptions: jest.fn(),
+  fetchWebsiteOptionsByUrlPath: jest.fn(),
 }))
 const useWebsiteSelectOptions = jest.mocked(
   websiteHooks.useWebsiteSelectOptions,
+)
+const fetchWebsiteOptionsByUrlPath = jest.mocked(
+  websiteHooks.fetchWebsiteOptionsByUrlPath,
 )
 
 let capturedSortableSelectProps: any = null
@@ -65,6 +69,7 @@ describe("WebsiteCollectionField", () => {
       options: websiteOptions,
       loadOptions: jest.fn().mockResolvedValue({ options: [] }),
     })
+    fetchWebsiteOptionsByUrlPath.mockResolvedValue([])
     capturedSortableSelectProps = null
   })
 
@@ -201,33 +206,124 @@ describe("WebsiteCollectionField", () => {
     expect(container.textContent).not.toContain("Fall 2005")
   })
 
-  it("leaves the selected chips as the plain title", async () => {
-    const course = makeWebsiteDetail({
-      title: "Introduction to Linguistics",
-      term: "Fall",
-      year: "2005",
-    })
-    const courseOptions = websiteHooks.formatWebsiteOptions(
-      [course],
-      "url_path",
-    )
-    useWebsiteSelectOptions.mockReturnValue({
-      options: courseOptions,
-      loadOptions: jest.fn().mockResolvedValue({ options: [] }),
+  describe("chips for the courses already in the list", () => {
+    const savedCourse = () =>
+      makeWebsiteDetail({
+        title: "System Safety",
+        url_path: "courses/16-63j-system-safety-spring-2016",
+        course_number: "16.63J",
+        term: "Spring",
+        year: "2016",
+      })
+
+    it("looks saved courses up by url_path and shows their details", async () => {
+      const course = savedCourse()
+      useWebsiteSelectOptions.mockReturnValue({
+        options: websiteOptions, // the first page, which lacks this course
+        loadOptions: jest.fn().mockResolvedValue({ options: [] }),
+      })
+      fetchWebsiteOptionsByUrlPath.mockResolvedValue(
+        websiteHooks.formatWebsiteOptions([course], "url_path"),
+      )
+
+      helper.render(
+        <WebsiteCollectionField
+          onChange={onChange}
+          name="test-site-collection"
+          value={[{ id: course.url_path as string, title: course.title }]}
+        />,
+      )
+
+      expect(fetchWebsiteOptionsByUrlPath).toHaveBeenCalledWith([
+        course.url_path,
+      ])
+      await waitFor(() => {
+        expect(capturedSortableSelectProps.value).toEqual([
+          {
+            id: course.url_path,
+            title: "System Safety",
+            subtitle: "16.63J · Spring 2016",
+          },
+        ])
+      })
     })
 
-    const value = [{ id: course.url_path as string, title: course.title }]
-    helper.render(
-      <WebsiteCollectionField
-        onChange={onChange}
-        name="test-site-collection"
-        value={value}
-      />,
-    )
-    await waitFor(() => {
-      expect(capturedSortableSelectProps).not.toBeNull()
+    it("doesn't look up saved courses that are among the loaded options", async () => {
+      const course = savedCourse()
+      useWebsiteSelectOptions.mockReturnValue({
+        options: websiteHooks.formatWebsiteOptions([course], "url_path"),
+        loadOptions: jest.fn().mockResolvedValue({ options: [] }),
+      })
+
+      helper.render(
+        <WebsiteCollectionField
+          onChange={onChange}
+          name="test-site-collection"
+          value={[{ id: course.url_path as string, title: course.title }]}
+        />,
+      )
+
+      await waitFor(() => {
+        expect(capturedSortableSelectProps.value[0].subtitle).toBe(
+          "16.63J · Spring 2016",
+        )
+      })
+      expect(fetchWebsiteOptionsByUrlPath).not.toHaveBeenCalled()
     })
-    expect(capturedSortableSelectProps.value).toStrictEqual(value)
+
+    it("leaves the chips as plain titles when the lookup fails", async () => {
+      const course = savedCourse()
+      useWebsiteSelectOptions.mockReturnValue({
+        options: [],
+        loadOptions: jest.fn().mockResolvedValue({ options: [] }),
+      })
+      fetchWebsiteOptionsByUrlPath.mockRejectedValue(new Error("lookup failed"))
+
+      helper.render(
+        <WebsiteCollectionField
+          onChange={onChange}
+          name="test-site-collection"
+          value={[{ id: course.url_path as string, title: course.title }]}
+        />,
+      )
+
+      await waitFor(() => {
+        expect(fetchWebsiteOptionsByUrlPath).toHaveBeenCalled()
+      })
+      expect(capturedSortableSelectProps.value).toEqual([
+        { id: course.url_path, title: "System Safety", subtitle: "" },
+      ])
+    })
+
+    it("saves only the id and title, not the details", async () => {
+      const course = savedCourse()
+      useWebsiteSelectOptions.mockReturnValue({
+        options: [],
+        loadOptions: jest.fn().mockResolvedValue({ options: [] }),
+      })
+      fetchWebsiteOptionsByUrlPath.mockResolvedValue(
+        websiteHooks.formatWebsiteOptions([course], "url_path"),
+      )
+
+      helper.render(
+        <WebsiteCollectionField
+          onChange={onChange}
+          name="test-site-collection"
+          value={[{ id: course.url_path as string, title: course.title }]}
+        />,
+      )
+      await waitFor(() => {
+        expect(capturedSortableSelectProps.value[0].subtitle).toBeTruthy()
+      })
+
+      capturedSortableSelectProps.onChange([course.url_path])
+      expect(onChange).toHaveBeenCalledWith({
+        target: {
+          name: "test-site-collection",
+          value: [{ id: course.url_path, title: "System Safety" }],
+        },
+      })
+    })
   })
 
   it("gives SortableSelect a getOptionLabel that includes the course details, for screen readers", async () => {

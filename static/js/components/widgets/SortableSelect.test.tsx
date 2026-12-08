@@ -154,6 +154,16 @@ describe("SortableSelect", () => {
     })
   })
 
+  it("should render each sortable item's subtitle", async () => {
+    const value: SortableItem[] = [
+      { id: options[0].value, title: options[0].label, subtitle: "16.63J" },
+    ]
+
+    renderSortableSelect({ value })
+
+    expect(await screen.findByText("16.63J")).toBeInTheDocument()
+  })
+
   it("should allow adding another element", async () => {
     const user = userEvent.setup()
 

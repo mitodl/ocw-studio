@@ -59,8 +59,8 @@ form input[type="file"] {
   font-size: 1.25rem;
 }
 
-// Secondary text shown under a course title in the course picker dropdown
-// (the course's number, term and year). It deliberately inherits the surrounding text
+// Secondary text shown with a course title in the course picker, under it in
+// the dropdown and after it on the chips (the course's number, term and year). It deliberately inherits the surrounding text
 // colour rather than using a fixed grey, so it stays legible on react-select's
 // highlighted option backgrounds (light blue when focused, solid blue with
 // white text when selected).

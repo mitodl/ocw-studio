@@ -17,13 +17,14 @@ jest.mock("@dnd-kit/sortable", () => ({
 describe("SortableItem", () => {
   let deleteStub: jest.Mock<any, any>
 
-  const renderItem = () =>
+  const renderItem = (props: { subtitle?: string } = {}) =>
     render(
       <SortableItem
         deleteItem={deleteStub}
         item="item-id"
         id="item-id"
         title="A TITLE"
+        {...props}
       />,
     )
 
@@ -35,6 +36,12 @@ describe("SortableItem", () => {
     renderItem()
     expect(screen.getByText("drag_indicator")).toBeInTheDocument()
     expect(screen.getByText("A TITLE")).toBeInTheDocument()
+  })
+
+  it("should display a subtitle next to the title when given one", () => {
+    renderItem({ subtitle: "16.63J · Spring 2016" })
+    expect(screen.getByText("A TITLE")).toBeInTheDocument()
+    expect(screen.getByText("16.63J · Spring 2016")).toBeInTheDocument()
   })
 
   it("should include a delete button", async () => {

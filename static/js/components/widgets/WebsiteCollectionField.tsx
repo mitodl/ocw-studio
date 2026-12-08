@@ -1,13 +1,24 @@
-import React, { useCallback, useEffect, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import SortableSelect, { SortableItem } from "./SortableSelect"
 import { Option } from "./SelectField"
-import { useWebsiteSelectOptions, WebsiteOption } from "../../hooks/websites"
+import {
+  fetchWebsiteOptionsByUrlPath,
+  useWebsiteSelectOptions,
+  WebsiteOption,
+} from "../../hooks/websites"
 
 interface Props {
   name: string
   onChange: (event: any) => void
   value: SortableItem[]
+}
+
+interface WebsiteInfo {
+  title: string
+  courseNumber?: string | null
+  term?: string | null
+  year?: string | null
 }
 
 /**
@@ -66,12 +77,14 @@ export function renderCourseOptionLabel(
 export default function WebsiteCollectionField(props: Props): JSX.Element {
   const { name, onChange, value } = props
 
-  const [websiteMap, setWebsiteMap] = useState<Map<string, string>>(
-    new Map(value.map((item) => [item.id, item.title])),
+  const [websiteMap, setWebsiteMap] = useState<Map<string, WebsiteInfo>>(
+    new Map(value.map((item) => [item.id, { title: item.title }])),
   )
 
   /**
    * A little shim where we make a fake event 🤫
+   *
+   * Only the id and title are saved; the course details are display-only.
    */
   const onChangeShim = useCallback(
     (value: string[]) => {
@@ -80,7 +93,7 @@ export default function WebsiteCollectionField(props: Props): JSX.Element {
           name: name.replace(/\.content$/, ""),
           value: value.map((id) => ({
             id,
-            title: websiteMap.get(id) ?? id,
+            title: websiteMap.get(id)?.title ?? id,
           })),
         },
       }
@@ -91,15 +104,39 @@ export default function WebsiteCollectionField(props: Props): JSX.Element {
 
   const { options, loadOptions } = useWebsiteSelectOptions("url_path", true)
 
-  useEffect(() => {
+  const rememberWebsites = useCallback((loaded: WebsiteOption[]) => {
     setWebsiteMap((cur) => {
       const newMap = new Map(cur)
-      options.forEach(({ value, label }) => {
-        newMap.set(value, label)
+      loaded.forEach(({ value, label, courseNumber, term, year }) => {
+        newMap.set(value, { title: label, courseNumber, term, year })
       })
       return newMap
     })
-  }, [options, setWebsiteMap])
+  }, [])
+
+  useEffect(() => {
+    rememberWebsites(options)
+  }, [options, rememberWebsites])
+
+  // The options cover only the pages of search results loaded so far, so look
+  // up the other courses in the list by url_path to show their details on the
+  // chips. Each is requested once. A failed lookup only leaves chips without
+  // details, so it isn't surfaced. (No cleanup cancels a lookup: this effect
+  // re-runs as options load, and the results are still wanted then.)
+  const requestedUrlPaths = useRef(new Set<string>())
+  useEffect(() => {
+    const loaded = new Set(options.map((option) => option.value))
+    const missing = value
+      .map((item) => item.id)
+      .filter((id) => !loaded.has(id) && !requestedUrlPaths.current.has(id))
+    if (missing.length === 0) {
+      return
+    }
+    missing.forEach((id) => requestedUrlPaths.current.add(id))
+    fetchWebsiteOptionsByUrlPath(missing)
+      .then(rememberWebsites)
+      .catch(() => undefined)
+  }, [value, options, rememberWebsites])
 
   const isOptionDisabled = useCallback(
     (option: Option) => {
@@ -108,10 +145,26 @@ export default function WebsiteCollectionField(props: Props): JSX.Element {
     [value],
   )
 
+  const displayValue = useMemo(
+    () =>
+      value.map((item) => {
+        const info = websiteMap.get(item.id)
+        return {
+          ...item,
+          subtitle: courseDetailsText(
+            info?.courseNumber,
+            info?.term,
+            info?.year,
+          ),
+        }
+      }),
+    [value, websiteMap],
+  )
+
   return (
     <SortableSelect
       name={name}
-      value={value}
+      value={displayValue}
       onChange={onChangeShim}
       options={options}
       defaultOptions={options}
