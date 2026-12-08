@@ -11,20 +11,22 @@ interface Props {
 }
 
 /**
- * Build the "term year" display string (e.g. "Fall 2020") used to tell apart
- * courses that share a title. Returns an empty string when term/year are
- * unavailable.
+ * Build the details string (e.g. "16.63J · Spring 2016") used to tell apart
+ * courses that share a title: the course number, then the term and year. Parts
+ * that are unavailable are left out, so it is empty when all of them are.
  */
-export function termYearText(
+export function courseDetailsText(
+  courseNumber?: string | null,
   term?: string | null,
   year?: string | null,
 ): string {
-  return [term, year].filter(Boolean).join(" ")
+  const termYear = [term, year].filter(Boolean).join(" ")
+  return [courseNumber, termYear].filter(Boolean).join(" · ")
 }
 
 /**
- * Render a course option in the dropdown menu: the title, with its term + year
- * underneath in a smaller, muted font (no brackets).
+ * Render a course option in the dropdown menu: the title, with its course
+ * number, term and year underneath in a smaller, muted font (no brackets).
  *
  * react-select uses this for both the menu and the selected value, so we key
  * off `context` and render the plain title once an option is selected.
@@ -33,8 +35,8 @@ export function renderCourseOptionLabel(
   option: Option,
   meta: { context: "menu" | "value" },
 ): React.ReactNode {
-  const { label, term, year } = option as WebsiteOption
-  const subtitle = termYearText(term, year)
+  const { label, courseNumber, term, year } = option as WebsiteOption
+  const subtitle = courseDetailsText(courseNumber, term, year)
   if (meta.context !== "menu" || !subtitle) {
     return label
   }

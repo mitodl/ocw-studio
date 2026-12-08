@@ -88,15 +88,17 @@ describe("website hooks", () => {
   })
 
   describe("formatWebsiteOptions", () => {
-    it("carries short_id, term and year onto each option", () => {
+    it("carries short_id, course number, term and year onto each option", () => {
       const [website] = makeWebsites(1)
       website.short_id = "21a.00-fall-2005"
+      website.course_number = "21A.00"
       website.term = "Fall"
       website.year = "2005"
       const [option] = formatWebsiteOptions([website], "uuid")
       expect(option).toEqual({
         label: website.title,
         shortId: "21a.00-fall-2005",
+        courseNumber: "21A.00",
         term: "Fall",
         year: "2005",
         value: website.uuid,

@@ -168,11 +168,12 @@ class WebsiteSerializer(serializers.ModelSerializer):
 
 class WebsiteListSerializer(WebsiteSerializer):
     """
-    Serializer for the websites listing. Adds the course term/year (read from
-    the site's sitemetadata content) so same-titled courses can be told apart
-    in the Studio course pickers.
+    Serializer for the websites listing. Adds the course number, term and year
+    (read from the site's sitemetadata content) so same-titled courses can be
+    told apart in the Studio course pickers.
     """
 
+    course_number = serializers.SerializerMethodField(read_only=True)
     term = serializers.SerializerMethodField(read_only=True)
     year = serializers.SerializerMethodField(read_only=True)
 
@@ -183,15 +184,20 @@ class WebsiteListSerializer(WebsiteSerializer):
         Reads only the ``sitemetadata_prefetched`` attribute that
         ``sitemetadata_prefetch()`` populates, so serializing a listing costs no
         query per site. Callers must apply that prefetch; without it there is no
-        term/year to report.
+        course number, term or year to report.
         """
         prefetched = getattr(instance, "sitemetadata_prefetched", None)
         if not prefetched:
             return None
         metadata = prefetched[0].metadata
         # metadata is a JSONField, so it can hold a list or a scalar; anything
-        # that isn't an object has no term/year to read
+        # that isn't an object has no course number, term or year to read
         return metadata if isinstance(metadata, dict) else None
+
+    def get_course_number(self, instance) -> str | None:
+        """Return the primary course number (e.g. "16.63J") from the metadata, if any"""
+        metadata = self._get_sitemetadata(instance)
+        return metadata.get("primary_course_number") if metadata else None
 
     def get_term(self, instance) -> str | None:
         """Return the academic term (e.g. "Fall") from the course metadata, if any"""
@@ -204,7 +210,7 @@ class WebsiteListSerializer(WebsiteSerializer):
         return metadata.get("year") if metadata else None
 
     class Meta(WebsiteSerializer.Meta):
-        fields = [*WebsiteSerializer.Meta.fields, "term", "year"]
+        fields = [*WebsiteSerializer.Meta.fields, "course_number", "term", "year"]
 
 
 class WebsiteBasicSerializer(serializers.ModelSerializer):

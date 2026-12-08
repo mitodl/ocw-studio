@@ -3,8 +3,8 @@ import { render, waitFor } from "@testing-library/react"
 
 import { IntegrationTestHelper } from "../../testing_utils"
 import WebsiteCollectionField, {
+  courseDetailsText,
   renderCourseOptionLabel,
-  termYearText,
 } from "./WebsiteCollectionField"
 
 import * as websiteHooks from "../../hooks/websites"
@@ -161,11 +161,12 @@ describe("WebsiteCollectionField", () => {
     expect(websiteOptions.map(isOptionDisabled)).toEqual(expected)
   })
 
-  it("renders term + year under the option title in the dropdown menu (no brackets)", () => {
+  it("renders course number, term and year under the option title in the dropdown menu (no brackets)", () => {
     const [option] = websiteHooks.formatWebsiteOptions(
       [
         makeWebsiteDetail({
           title: "Introduction to Linguistics",
+          course_number: "24.900",
           term: "Fall",
           year: "2005",
         }),
@@ -176,7 +177,7 @@ describe("WebsiteCollectionField", () => {
       <>{renderCourseOptionLabel(option, { context: "menu" })}</>,
     )
     expect(getByText("Introduction to Linguistics")).toBeInTheDocument()
-    expect(getByText("Fall 2005")).toBeInTheDocument()
+    expect(getByText("24.900 · Fall 2005")).toBeInTheDocument()
     // no bracketed suffix anywhere
     expect(container.textContent).not.toContain("(")
   })
@@ -228,10 +229,13 @@ describe("WebsiteCollectionField", () => {
     expect(capturedSortableSelectProps.value).toStrictEqual(value)
   })
 
-  it("termYearText joins term and year, and falls back to empty when missing", () => {
-    expect(termYearText("Fall", "2005")).toBe("Fall 2005")
-    expect(termYearText("Fall")).toBe("Fall")
-    expect(termYearText(null, "2005")).toBe("2005")
-    expect(termYearText()).toBe("")
+  it("courseDetailsText joins course number and term/year, skipping what's missing", () => {
+    expect(courseDetailsText("16.63J", "Spring", "2016")).toBe(
+      "16.63J · Spring 2016",
+    )
+    expect(courseDetailsText(null, "Spring", "2016")).toBe("Spring 2016")
+    expect(courseDetailsText("16.63J")).toBe("16.63J")
+    expect(courseDetailsText("16.63J", null, "2016")).toBe("16.63J · 2016")
+    expect(courseDetailsText()).toBe("")
   })
 })

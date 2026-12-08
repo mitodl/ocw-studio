@@ -123,8 +123,9 @@ def sitemetadata_prefetch() -> Prefetch:
     """
     Prefetch each site's sitemetadata content into ``sitemetadata_prefetched``.
 
-    WebsiteListSerializer reads term/year from that attribute and never queries
-    itself, so a listing costs one extra query rather than one per site.
+    WebsiteListSerializer reads the course number, term and year from that
+    attribute and never queries itself, so a listing costs one extra query rather
+    than one per site.
     """
     return Prefetch(
         "websitecontent_set",
@@ -202,7 +203,7 @@ class WebsiteViewSet(
 
         queryset = queryset.select_related("starter")
         if self.action == "list":
-            # only WebsiteListSerializer reads term/year, so the single-object
+            # only WebsiteListSerializer reads the metadata, so the single-object
             # actions needn't pay for the extra query
             queryset = queryset.prefetch_related(sitemetadata_prefetch())
         return queryset.order_by(ordering)

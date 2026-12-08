@@ -116,28 +116,35 @@ def test_websites_endpoint_list(drf_client, filter_by_type, websites, settings):
         ] <= now.strftime(ISO_8601_FORMAT)
 
 
-def _make_course_with_metadata(course_starter, term, year):
-    """Create a published course site with a sitemetadata record holding term/year"""
+def _make_course_with_metadata(course_starter, term, year, course_number="18.01"):
+    """
+    Create a published course site with a sitemetadata record holding its course
+    number, term and year
+    """
     site = WebsiteFactory.create(published=True, starter=course_starter)
     WebsiteContentFactory.create(
         website=site,
         type=CONTENT_TYPE_METADATA,
-        metadata={"term": term, "year": year},
+        metadata={"primary_course_number": course_number, "term": term, "year": year},
     )
     return site
 
 
-def test_websites_endpoint_list_term_year(drf_client, course_starter):
-    """The listing surfaces term/year from each site's sitemetadata record"""
-    site = _make_course_with_metadata(course_starter, "Fall", "2005")
+def test_websites_endpoint_list_course_info(drf_client, course_starter):
+    """
+    The listing surfaces the course number, term and year from each site's
+    sitemetadata record
+    """
+    site = _make_course_with_metadata(course_starter, "Fall", "2005", "16.63J")
     resp = drf_client.get(reverse("websites_api-list"))
     result = next(r for r in resp.data["results"] if r["uuid"] == str(site.uuid))
+    assert result["course_number"] == "16.63J"
     assert result["term"] == "Fall"
     assert result["year"] == "2005"
 
 
 def test_websites_endpoint_list_term_year_no_n_plus_one(drf_client, course_starter):
-    """Adding more course sites doesn't add queries -- term/year is prefetched"""
+    """Adding more course sites doesn't add queries -- the metadata is prefetched"""
     list_url = reverse("websites_api-list")
     _make_course_with_metadata(course_starter, "Fall", "2005")
     # warm up per-process caches (e.g. content types) so the counts below are

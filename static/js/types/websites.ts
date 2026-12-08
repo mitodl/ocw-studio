@@ -259,7 +259,9 @@ export type Website = WebsiteStatus & {
   name: string
   title: string
   short_id: string
-  // course term / year from the site's sitemetadata, when the site is a course
+  // course number / term / year from the site's sitemetadata, when the site is a
+  // course
+  course_number?: string | null
   term?: string | null
   year?: string | null
   source: string | null
