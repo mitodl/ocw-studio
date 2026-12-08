@@ -119,6 +119,18 @@ def search_filtered(queryset, search: str):
     ).filter(search_filter)
 
 
+def url_path_filtered(queryset, query_params):
+    """
+    Narrow a website queryset to the sites whose url_path is exactly one of the
+    ``url_path`` query params, when any are given; blank ones are ignored.
+
+    This looks up known sites rather than searching, e.g. the courses a course
+    list holds, so the course picker can describe them.
+    """
+    url_paths = [url_path for url_path in query_params.getlist("url_path") if url_path]
+    return queryset.filter(url_path__in=url_paths) if url_paths else queryset
+
+
 def sitemetadata_prefetch() -> Prefetch:
     """
     Prefetch each site's sitemetadata content into ``sitemetadata_prefetched``.
@@ -187,6 +199,8 @@ class WebsiteViewSet(
         if search:
             # search query param is used in react-select typeahead
             queryset = search_filtered(queryset, search)
+
+        queryset = url_path_filtered(queryset, self.request.query_params)
 
         if resourcetype is not None:
             queryset = queryset.filter(metadata__resourcetype=resourcetype)

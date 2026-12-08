@@ -726,6 +726,36 @@ def test_website_endpoint_empty_search(drf_client):
     assert expected_uuids == sorted([site["uuid"] for site in resp.data["results"]])
 
 
+def test_website_endpoint_url_path_filter(drf_client):
+    """The url_path param narrows the listing to the sites with exactly those paths"""
+    superuser = UserFactory.create(is_superuser=True)
+    drf_client.force_login(superuser)
+    first = WebsiteFactory.create(url_path="courses/18-01-calculus-fall-2005")
+    second = WebsiteFactory.create(url_path="courses/16-63j-system-safety-spring-2016")
+    # a path that merely contains a requested one must not match
+    WebsiteFactory.create(url_path="courses/18-01-calculus-fall-2005-2")
+    WebsiteFactory.create(url_path="courses/other-course")
+
+    resp = drf_client.get(
+        reverse("websites_api-list"),
+        {"url_path": [first.url_path, second.url_path]},
+    )
+
+    assert resp.status_code == 200
+    assert sorted(site["uuid"] for site in resp.data["results"]) == sorted(
+        [str(first.uuid), str(second.uuid)]
+    )
+
+
+def test_website_endpoint_url_path_filter_ignores_blank(drf_client):
+    """A blank url_path param doesn't filter the listing down to nothing"""
+    superuser = UserFactory.create(is_superuser=True)
+    drf_client.force_login(superuser)
+    WebsiteFactory.create_batch(3)
+    resp = drf_client.get(reverse("websites_api-list"), {"url_path": ""})
+    assert resp.data["count"] == Website.objects.count()
+
+
 def test_websites_autogenerate_name(drf_client):
     """Website POST endpoint should auto-generate a name if one is not supplied"""
     superuser = UserFactory.create(is_superuser=True)
