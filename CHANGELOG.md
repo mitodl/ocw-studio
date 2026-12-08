@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.8.1] - 2026-12-08
+
+### Changes
+
+- **fix(deps): update dependency python-gitlab to v9** (#3388) by 29139614+renovate[bot]@users.noreply.github.com
+- **fix(deps): update dependency @testing-library/jest-dom to v8** (#3387) by 29139614+renovate[bot]@users.noreply.github.com
+- **fix(deps): update dependency sentry-sdk to v2.77.0** (#3386) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency posthog-js to v1.457.10** (#3384) by 29139614+renovate[bot]@users.noreply.github.com
+- **fix(deps): update dependency django-hijack to v3.8.1** (#3380) by 29139614+renovate[bot]@users.noreply.github.com
+- **fix(deps): update dependency boto3 to v1.44.15** (#3379) by 29139614+renovate[bot]@users.noreply.github.com
+- **fix(deps): update dependency django-anymail to v15.3** (#3385) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency autoprefixer to v10.7.1** (#3383) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency prettier to v3.10.2** (#3376) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency pytest-env to v1.8.8** (#3377) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency prek to v0.5.12** (#3375) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update dependency astral-sh/uv to v0.13.10** (#3382) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update astral-sh/setup-uv action to v10.4.0** (#3381) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore(deps): update zizmorcore/zizmor-action action to v0.9.2** (#3378) by 29139614+renovate[bot]@users.noreply.github.com
+- **chore: keep ocw-hugo-themes PR previews out of the e2e test pipeline** (#3371) by 71461724+umar8hassan@users.noreply.github.com
+- **fix: turn off posthog local flag evaluation** (#3374) by 71461724+umar8hassan@users.noreply.github.com
+- **Accept flexible caption and transcript file names** (#3351) by 71461724+umar8hassan@users.noreply.github.com
+- **Keep hand-linked captions and transcripts on publish** (#3350) by 71461724+umar8hassan@users.noreply.github.com
+- **Add Optibot configuration** (#3373) by tmacey@mit.edu
+
 ## [2026.12.2.1] - 2026-12-02
 
 ### Changes
