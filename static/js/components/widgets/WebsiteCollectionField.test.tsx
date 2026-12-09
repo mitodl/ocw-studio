@@ -105,6 +105,20 @@ describe("WebsiteCollectionField", () => {
     )
   })
 
+  it("gives the select a class prefix, which forms.scss uses to style the selected option", async () => {
+    helper.render(
+      <WebsiteCollectionField
+        onChange={onChange}
+        name="test-site-collection"
+        value={[]}
+      />,
+    )
+    await waitFor(() => {
+      expect(capturedSortableSelectProps).not.toBeNull()
+    })
+    expect(capturedSortableSelectProps.classNamePrefix).toBe("course-picker")
+  })
+
   it("should let the user add a website, saving the clean title (no term/year)", async () => {
     const course = makeWebsiteDetail({
       title: "Introduction to Linguistics",

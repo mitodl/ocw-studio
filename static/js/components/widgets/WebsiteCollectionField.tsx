@@ -172,6 +172,8 @@ export default function WebsiteCollectionField(props: Props): JSX.Element {
       isOptionDisabled={isOptionDisabled}
       formatOptionLabel={renderCourseOptionLabel}
       getOptionLabel={courseOptionText}
+      // gives the options stable class names, which forms.scss uses
+      classNamePrefix="course-picker"
     />
   )
 }
