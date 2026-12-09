@@ -22,6 +22,9 @@ YT_LIST_BATCH_SIZE = 50  # Maximum video IDs per videos.list call
 ARCHIVE_URL_FILESIZE_TASK_RATE_LIMIT = "0.1/s"
 S3_FILESIZE_TASK_RATE_LIMIT = "5/s"
 
+# Lock TTL for the daily remove_youtube_course_tags run.
+YT_COURSE_TAG_REMOVAL_LOCK_TTL = 60 * 60
+
 
 class VideoStatus:
     """Simple class for possible Video statuses"""

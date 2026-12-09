@@ -8,6 +8,7 @@ import sys
 from unittest import mock
 
 import pytest
+from celery.schedules import crontab
 from django.conf import settings
 from django.core import mail
 from django.core.exceptions import ImproperlyConfigured
@@ -180,3 +181,11 @@ class TestSettings(TestCase):
         """Max connections for redis pool should be set to the default"""
         r = get_redis_connection("redis")
         assert r.connection_pool.max_connections == settings.REDIS_MAX_CONNECTIONS
+
+
+def test_remove_youtube_course_tags_beat_entry():
+    """Beat removes course tags once a day at 09:00 UTC within 6500 quota units"""
+    entry = settings.CELERY_BEAT_SCHEDULE["remove-youtube-course-tags"]
+    assert entry["task"] == "videos.tasks.remove_youtube_course_tags"
+    assert entry["schedule"] == crontab(minute=0, hour=9)
+    assert entry["kwargs"] == {"quota_limit": 6500}

@@ -7,6 +7,7 @@ import os
 from urllib.parse import urlparse
 
 import dj_database_url
+from celery.schedules import crontab
 from django.core.exceptions import ImproperlyConfigured
 from mitol.common.envs import (
     get_bool,
@@ -579,6 +580,13 @@ YT_UPLOAD_LIMIT = get_int(
     default=50,
     description="Max Youtube uploads allowed per day",
 )
+YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT = get_int(
+    name="YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT",
+    default=6500,
+    description=(
+        "YouTube quota units the daily course tag removal may use. 0 turns it off."
+    ),
+)
 
 ARCHIVE_URL_REQUEST_TIMEOUT = get_int(
     name="ARCHIVE_URL_REQUEST_TIMEOUT",
@@ -784,6 +792,16 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": PUBLISH_INCOMPLETE_BUILD_STATUS_FREQUENCY,
     },
 }
+
+if YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT > 0:
+    # A fixed time of day, just after YouTube's midnight Pacific quota reset.
+    # Beat's schedule file lives in the pod, so a 24 hour interval would start
+    # over whenever the pod restarts.
+    CELERY_BEAT_SCHEDULE["remove-youtube-course-tags"] = {
+        "task": "videos.tasks.remove_youtube_course_tags",
+        "schedule": crontab(minute=0, hour=9),
+        "kwargs": {"quota_limit": YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT},
+    }
 
 if ENABLE_WAYBACK_TASKS:
     CELERY_BEAT_SCHEDULE["update-wayback-jobs-status"] = {
