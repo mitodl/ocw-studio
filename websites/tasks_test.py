@@ -170,11 +170,11 @@ def test_an_incomplete_chunk_is_run_again(mocker):
         side_effect=[incomplete, {"incomplete": False}],
     )
 
-    result = tasks.rename_uuid_files_chunk.delay(0, [], [], [])
+    result = tasks.rename_uuid_files_chunk.delay(0, [], [], [], patch_log_id=7)
 
     assert run_chunk.call_args_list == [
-        mocker.call(0, [], [], [], previous_summary=None),
-        mocker.call(0, [], [], [], previous_summary=incomplete),
+        mocker.call(0, [], [], [], previous_summary=None, patch_log_id=7),
+        mocker.call(0, [], [], [], previous_summary=incomplete, patch_log_id=7),
     ]
     assert result.get() == {"incomplete": False}
 

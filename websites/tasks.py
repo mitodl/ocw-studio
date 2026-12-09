@@ -12,6 +12,7 @@ from content_sync import api
 from content_sync.backends.github import GithubBackend
 from content_sync.tasks import sync_website_content
 from main.celery import app
+from websites.management.commands import _uuid_rename_patch_log as patch_log
 from websites.management.commands import remove_uuid_from_filenames as uuid_renames
 from websites.models import Website, WebsiteContent
 
@@ -123,8 +124,16 @@ def rename_uuid_files(website_ids, chunk_size, *, skip_sync, commit_user_id=None
     }
     if not chunks:
         return finish_uuid_rename.delay([], **finish).id
+    patch_log_ids = (
+        patch_log.create(len(chunks))
+        if commit_user_id is not None
+        and not skip_sync
+        and settings.CONTENT_SYNC_BACKEND
+        else [None] * len(chunks)
+    )
     header = [
-        rename_uuid_files_chunk.si(index, *chunk) for index, chunk in enumerate(chunks)
+        rename_uuid_files_chunk.si(index, *chunk, patch_log_id=log_id)
+        for index, (chunk, log_id) in enumerate(zip(chunks, patch_log_ids, strict=True))
     ]
     callback = finish_uuid_rename.s(**finish)
     return celery.chord(header)(callback).id
@@ -137,7 +146,14 @@ def rename_uuid_files(website_ids, chunk_size, *, skip_sync, commit_user_id=None
     max_retries=CHUNK_MAX_RETRIES,
 )
 def rename_uuid_files_chunk(  # noqa: PLR0913
-    self, chunk_id, assignments, content_pks, website_ids, *, previous_summary=None
+    self,
+    chunk_id,
+    assignments,
+    content_pks,
+    website_ids,
+    *,
+    previous_summary=None,
+    patch_log_id=None,
 ):
     """
     Rename and patch one chunk. Never fails, see run_chunk.
@@ -154,10 +170,11 @@ def rename_uuid_files_chunk(  # noqa: PLR0913
         content_pks,
         website_ids,
         previous_summary=previous_summary,
+        patch_log_id=patch_log_id,
     )
     if summary["incomplete"] and self.request.retries < self.max_retries:
         raise self.retry(
-            kwargs={"previous_summary": summary},
+            kwargs={"previous_summary": summary, "patch_log_id": patch_log_id},
             countdown=CHUNK_RETRY_SECONDS * 2**self.request.retries,
         )
     return summary
@@ -168,7 +185,19 @@ def finish_uuid_rename(
     summaries, *, skipped, chunk_count, skip_sync, commit_user_id=None
 ):
     """Log the job's final summary, then start syncing the renamed websites."""
-    websites, _, content_ids = uuid_renames.finish_job(summaries, skipped, chunk_count)
+    logs = patch_log.load(
+        {
+            summary["patch_log_id"]
+            for summary in summaries
+            if summary.get("patch_log_id")
+        }
+    )
+    websites, _, content_ids = uuid_renames.finish_job(
+        summaries,
+        skipped,
+        chunk_count,
+        recorded_patches=patch_log.patches(logs),
+    )
     if (
         websites
         and content_ids
@@ -190,4 +219,5 @@ def finish_uuid_rename(
             [(name, content_ids_by_site[name]) for name in websites],
             commit_user_id=commit_user_id,
         )
+    patch_log.discard(logs)
     return websites

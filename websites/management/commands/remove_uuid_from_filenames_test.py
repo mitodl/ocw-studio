@@ -4,18 +4,21 @@ import csv
 import logging
 import re
 from io import StringIO
+from uuid import uuid4
 
 import pytest
 from django.core.management import CommandError, call_command
-from django.db import connection
+from django.db import DatabaseError, connection
 from django.test.utils import CaptureQueriesContext
 
 from content_sync.backends.github import GithubBackend
 from content_sync.models import ContentSyncState
 from gdrive_sync.factories import DriveFileFactory
 from users.factories import UserFactory
+from websites import tasks
 from websites.constants import CONTENT_TYPE_RESOURCE
 from websites.factories import WebsiteContentFactory, WebsiteFactory
+from websites.management.commands import _uuid_rename_patch_log as patch_log
 from websites.management.commands import remove_uuid_from_filenames as command_module
 from websites.management.commands.remove_uuid_from_filenames import (
     _collect_renames,
@@ -1964,11 +1967,11 @@ def test_patch_rows_skips_a_failing_row(mocker, mock_s3):
     renames, _ = _collect_renames(_files_in(website))
     real_patch = command_module._patch_content_row  # noqa: SLF001
 
-    def patch_content_row(pk, *args):
+    def patch_content_row(pk, *args, **kwargs):
         if pk == bad.pk:
             msg = "boom"
             raise RuntimeError(msg)
-        return real_patch(pk, *args)
+        return real_patch(pk, *args, **kwargs)
 
     mocker.patch.object(
         command_module, "_patch_content_row", side_effect=patch_content_row
@@ -1979,6 +1982,31 @@ def test_patch_rows_skips_a_failing_row(mocker, mock_s3):
     assert patched.errors == 1
     good.refresh_from_db()
     assert good.markdown == f"[c](/{directory}/1-3.jpg)"
+
+
+def test_a_reference_patch_rolls_back_if_recording_it_fails(mocker):
+    """A patch must be recoverable before it can commit."""
+    website = _website_with_rename()
+    resource = website.websitecontent_set.get()
+    markdown = f"[doc](/{resource.file})"
+    page = WebsiteContentFactory.create(website=website, markdown=markdown)
+    renames, _ = _collect_renames(_files_in(website))
+    (log_id,) = patch_log.create(1)
+    record = patch_log.record
+
+    def fail_after_recording(*args):
+        record(*args)
+        msg = "patch could not commit"
+        raise DatabaseError(msg)
+
+    mocker.patch.object(patch_log, "record", side_effect=fail_after_recording)
+    patched = _patch_rows(renames, [page.pk], [], patch_log_id=log_id)
+
+    assert patched.errors == 1
+    assert not patched.markdown_links
+    page.refresh_from_db()
+    assert page.markdown == markdown
+    assert patch_log.load([log_id]) == {log_id: b""}
 
 
 def test_plan_job_keeps_each_source_object_in_one_chunk():
@@ -2069,6 +2097,46 @@ def test_running_a_chunk_twice_gives_the_same_end_state(mock_s3):
     assert second["markdown_links"] == []
     assert first["renamed_pks"] == second["renamed_pks"] == [row.pk for row in renamed]
     assert second["renamed"] + second["suffixed"] == 3
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_redelivered_chunk_syncs_patches_from_the_lost_attempt(
+    settings, mock_s3, mock_sync, mocker
+):
+    """The callback can recover a committed patch without the first result."""
+    settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
+    website = _website_with_rename()
+    resource = website.websitecontent_set.get()
+    page = WebsiteContentFactory.create(
+        website=website, markdown=f"[doc](/{resource.file})"
+    )
+    unrelated = WebsiteContentFactory.create(website=website)
+    (other_log_id,) = patch_log.create(1)
+    patch_log.record(other_log_id, unrelated.pk, ["markdown_links"])
+    operator = UserFactory.create()
+    chord = mocker.patch("websites.tasks.celery.chord")
+    tasks.rename_uuid_files(
+        [str(website.uuid)], 500, skip_sync=False, commit_user_id=operator.pk
+    )
+    ((chunk,),) = chord.call_args.args
+    (finish,) = chord.return_value.call_args.args
+    task_id = str(uuid4())
+    log_ids = [chunk.kwargs["patch_log_id"], other_log_id]
+
+    try:
+        chunk.apply(task_id=task_id).get()
+        connection.close()
+        redelivered = chunk.apply(task_id=task_id).get()
+
+        assert redelivered["markdown_links"] == []
+        finish.apply(args=([redelivered],)).get()
+
+        mock_sync.assert_called_once_with(
+            website.name, commit_user_id=operator.pk, content_ids=[resource.pk, page.pk]
+        )
+        assert set(patch_log.load(log_ids)) == {other_log_id}
+    finally:
+        patch_log.discard(patch_log.load(log_ids))
 
 
 def test_a_chunk_redelivered_after_its_renames_still_patches_them(mock_s3):
@@ -2450,11 +2518,11 @@ def test_a_failed_reference_patch_makes_the_chunk_incomplete(mocker, mock_s3):
     (chunk,), _ = plan_job([str(website.uuid)], chunk_size=500)
     real_patch = command_module._patch_content_row  # noqa: SLF001
 
-    def patch_content_row(pk, *args):
+    def patch_content_row(pk, *args, **kwargs):
         if pk == page.pk:
             msg = "locked"
             raise RuntimeError(msg)
-        return real_patch(pk, *args)
+        return real_patch(pk, *args, **kwargs)
 
     mocker.patch.object(
         command_module, "_patch_content_row", side_effect=patch_content_row
@@ -2558,11 +2626,11 @@ def test_old_keys_wait_until_the_chunk_patched_its_references(mocker, mock_s3):
     (chunk,), _ = plan_job([str(website.uuid)], chunk_size=500)
     real_patch = command_module._patch_content_row  # noqa: SLF001
 
-    def patch_content_row(pk, *args):
+    def patch_content_row(pk, *args, **kwargs):
         if pk == page.pk:
             msg = "database unavailable"
             raise RuntimeError(msg)
-        return real_patch(pk, *args)
+        return real_patch(pk, *args, **kwargs)
 
     patcher = mocker.patch.object(
         command_module, "_patch_content_row", side_effect=patch_content_row

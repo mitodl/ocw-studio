@@ -27,6 +27,7 @@ from websites.filename_references import (
     rewrite_file_references,
     rewrite_json_strings,
 )
+from websites.management.commands import _uuid_rename_patch_log as patch_log
 from websites.management.commands.markdown_cleaning.cleaner import (
     WebsiteContentMarkdownCleaner,
 )
@@ -509,7 +510,7 @@ class Patched(NamedTuple):
     errors: int
 
 
-def _patch_rows(committed, content_pks, website_ids):
+def _patch_rows(committed, content_pks, website_ids, *, patch_log_id=None):
     """
     Apply the follow-up patches for *committed*, one locked row at a time.
 
@@ -539,7 +540,12 @@ def _patch_rows(committed, content_pks, website_ids):
     for pk in sorted(set(content_pks) | set(gallery_pks) | set(own_files)):
         try:
             changes = _patch_content_row(
-                pk, lookup, cleaner, renamed_sites, own_files.get(pk)
+                pk,
+                lookup,
+                cleaner,
+                renamed_sites,
+                own_files.get(pk),
+                patch_log_id=patch_log_id,
             )
             for part, changed in changes.items():
                 if changed:
@@ -565,7 +571,9 @@ def _patch_rows(committed, content_pks, website_ids):
     )
 
 
-def _patch_content_row(pk, lookup, cleaner, renamed_sites, own_file):
+def _patch_content_row(  # noqa: PLR0913
+    pk, lookup, cleaner, renamed_sites, own_file, *, patch_log_id=None
+):
     """
     Lock, re-read and patch one content row. Return which parts changed.
 
@@ -595,11 +603,18 @@ def _patch_content_row(pk, lookup, cleaner, renamed_sites, own_file):
             return {}
         WebsiteContent.objects.filter(pk=pk).update(**updates)
         _refresh_sync_states([pk])
-    return {
-        "galleries": int(gallery),
-        "markdown_links": int(links),
-        "content_metadata": int(metadata_changed),
-    }
+        changes = {
+            "galleries": int(gallery),
+            "markdown_links": int(links),
+            "content_metadata": int(metadata_changed),
+        }
+        if patch_log_id is not None:
+            # Commit the patch and its record together so worker loss cannot
+            # leave Git sync unaware of a change already saved in Studio.
+            patch_log.record(
+                patch_log_id, pk, [part for part, changed in changes.items() if changed]
+            )
+    return changes
 
 
 def _patch_site_row(website_id, lookup):
@@ -1004,8 +1019,14 @@ class _LogWriter:
         log.log(self.level, message)
 
 
-def run_chunk(
-    chunk_id, assignments, content_pks, website_ids, *, previous_summary=None
+def run_chunk(  # noqa: PLR0913
+    chunk_id,
+    assignments,
+    content_pks,
+    website_ids,
+    *,
+    previous_summary=None,
+    patch_log_id=None,
 ):
     """
     Rename and patch one chunk of the plan. Never raises.
@@ -1025,7 +1046,9 @@ def run_chunk(
     log.info("Rename chunk %s starting: %d renames", chunk_id, len(assignments))
     summary = dict.fromkeys(_CHUNK_COUNTS, 0)
     summary.update({key: [] for key in _CHUNK_ROWS})
-    summary.update(chunk=chunk_id, websites=[], incomplete=False)
+    summary.update(
+        chunk=chunk_id, patch_log_id=patch_log_id, websites=[], incomplete=False
+    )
     try:
         renames = [RenameTask(**assignment) for assignment in assignments]
         s3 = get_boto3_client("s3")
@@ -1058,7 +1081,9 @@ def run_chunk(
                 )
             ),
         )
-        patched = _patch_rows(result.committed, content_pks, website_ids)
+        patched = _patch_rows(
+            result.committed, content_pks, website_ids, patch_log_id=patch_log_id
+        )
         summary.update(
             errors=result.error_count + patched.errors,
             incomplete=patched.errors > 0,
@@ -1092,13 +1117,16 @@ def run_chunk(
     return summary
 
 
-def finish_job(summaries, skipped, chunk_count):
+def finish_job(summaries, skipped, chunk_count, *, recorded_patches=()):
     """
     Add up chunk summaries, log the job's line, return (websites, line, content_ids).
 
     A chunk delivered twice reports twice and is counted once. With Redis
     that extra report can also run the callback before the last chunk
     reports, so chunks that have not reported are logged.
+
+    Include patches that committed before a worker was lost, even when the
+    redelivered chunk did not change those rows again.
     """
     by_chunk = {}
     for summary in summaries:
@@ -1112,6 +1140,9 @@ def finish_job(summaries, skipped, chunk_count):
         for key in _CHUNK_ROWS:
             rows[key].update(summary.get(key, []))
         websites.update(summary.get("websites", []))
+    for pk, parts in recorded_patches:
+        for part in parts:
+            rows[part].add(pk)
     totals.update({key: len(ids) for key, ids in rows.items()})
     missing = sorted(set(range(chunk_count)) - set(by_chunk))
     if missing:
