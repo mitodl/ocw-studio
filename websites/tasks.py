@@ -110,10 +110,9 @@ def sync_renamed_websites(website_selections, *, commit_user_id=None):
 @app.task(acks_late=True, reject_on_worker_lost=True)
 def rename_uuid_files(website_ids, chunk_size, *, skip_sync, commit_user_id=None):
     """
-    Plan the UUID rename and hand the work to a chord of chunk tasks.
+    Queue UUID renames for *website_ids*, or all sites if None.
 
-    Nothing is written before the hand-off, so a redelivery starts over.
-    *website_ids* is None for every website.
+    Worker loss between log allocation and dispatch can orphan empty scratch logs.
     """
     chunks, skipped = uuid_renames.plan_job(website_ids, chunk_size)
     finish = {
