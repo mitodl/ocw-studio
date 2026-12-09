@@ -51,6 +51,13 @@ class Command(WebsiteFilterCommand):
             default=False,
             help="Whether to skip running the sync_unsynced_websites task",
         )
+        parser.add_argument(
+            "--user",
+            help=(
+                "Email address of the active Studio user performing this sync "
+                "(required when syncing)"
+            ),
+        )
 
     def handle(self, *args, **options):  # pylint:disable=too-many-locals
         """Check the replacement paths and optionally save and sync repairs."""
@@ -70,13 +77,14 @@ class Command(WebsiteFilterCommand):
             f"Found {bad_paths.count()} resources with '{prefix}/' file paths missing website names"  # noqa: E501
         )
 
-        s3_bucket = get_boto3_resource("s3").Bucket(
-            name=settings.AWS_STORAGE_BUCKET_NAME
-        )
         with sync_repaired_content(
             self.stdout,
             enabled=commit_changes and not options["skip_sync"],
+            user_email=options["user"],
         ):
+            s3_bucket = get_boto3_resource("s3").Bucket(
+                name=settings.AWS_STORAGE_BUCKET_NAME
+            )
             for content in bad_paths:
                 new_path = re.sub(
                     rf"^(/?{prefix}/)(.*)",

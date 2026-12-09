@@ -15,12 +15,14 @@ from users.models import User
 log = logging.getLogger(__name__)
 
 
-def get_commit_user(email: str) -> User:
+def get_commit_user(email: str | None) -> User:
     """Resolve the active Studio user responsible for a manual sync."""
+    msg = "--user must be the email address of an existing active Studio user."
+    if not email:
+        raise CommandError(msg)
     try:
         return User.objects.get(email=email, is_active=True)
     except User.DoesNotExist as exc:
-        msg = "--user must be the email address of an existing active Studio user."
         raise CommandError(msg) from exc
 
 
@@ -44,12 +46,13 @@ def _run_deferred_tasks(tasks):
 
 
 @contextmanager
-def sync_repaired_content(stdout, *, enabled: bool):
+def sync_repaired_content(stdout, *, enabled: bool, user_email: str | None = None):
     """Sync committed repairs and the never-synced targets of new references."""
     if not enabled or not settings.CONTENT_SYNC_BACKEND:
         yield None
         return
 
+    commit_user = get_commit_user(user_email)
     with collect_repaired_content() as repair:
         yield repair
 
@@ -60,7 +63,9 @@ def sync_repaired_content(stdout, *, enabled: bool):
         stdout.write(f"Syncing {len(content_ids)} content records")
         start = now_in_utc()
         task = sync_unsynced_websites.delay(
-            create_backends=True, content_ids=content_ids
+            create_backends=True,
+            commit_user_id=commit_user.pk,
+            content_ids=content_ids,
         )
         stdout.write(f"Starting task {task}...")
         task.get()

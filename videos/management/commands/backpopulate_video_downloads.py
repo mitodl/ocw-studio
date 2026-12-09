@@ -33,6 +33,13 @@ class Command(WebsiteFilterCommand):
             default=False,
             help="Whether to skip running the sync_unsynced_websites task",
         )
+        parser.add_argument(
+            "--user",
+            help=(
+                "Email address of the active Studio user performing this sync "
+                "(required when syncing)"
+            ),
+        )
 
     def handle(self, *args, **options):
         """
@@ -47,7 +54,11 @@ class Command(WebsiteFilterCommand):
         self.stdout.write(
             f"Updating downloadable video files for {videos.count()} videos."
         )
-        with sync_repaired_content(self.stdout, enabled=not options["skip_sync"]):
+        with sync_repaired_content(
+            self.stdout,
+            enabled=not options["skip_sync"],
+            user_email=options["user"],
+        ):
             for video in videos:
                 if is_verbose:
                     self.stdout.write(

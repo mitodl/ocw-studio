@@ -92,6 +92,13 @@ class Command(WebsiteFilterCommand):
             help="Whether to skip running the sync_unsynced_websites task",
         )
         parser.add_argument(
+            "--user",
+            help=(
+                "Email address of the active Studio user performing this sync "
+                "(required when syncing)"
+            ),
+        )
+        parser.add_argument(
             "-ch",
             "--csv-only-changes",
             dest="csv_only_changes",
@@ -167,6 +174,7 @@ class Command(WebsiteFilterCommand):
         with sync_repaired_content(
             self.stdout,
             enabled=options["commit"] and not options["skip_sync"],
+            user_email=options["user"],
         ) as repair:
             self.do_handle(
                 commit=options["commit"],
