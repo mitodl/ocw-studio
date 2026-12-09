@@ -243,7 +243,8 @@ class YouTubeApi:
         merged_tags = None
         if existing_tags:
             merged_tags = normalize_tags(existing_tags)
-            request_body["snippet"]["tags"] = merged_tags
+            # YouTube takes a list of tags. The string is saved to Studio.
+            request_body["snippet"]["tags"] = parse_tags(merged_tags)
 
         with Reader(settings.AWS_STORAGE_BUCKET_NAME, videofile.s3_key) as s3_stream:
             request = self.client.videos().insert(

@@ -216,7 +216,7 @@ def test_upload_video_does_not_add_course_tag(mocker, youtube_mocker):
     )
 
     _, called_kwargs = mock_upload.call_args
-    assert called_kwargs["body"]["snippet"]["tags"] == "django, python"
+    assert called_kwargs["body"]["snippet"]["tags"] == ["django", "python"]
     assert merged_tags == "django, python"
 
 
@@ -237,8 +237,7 @@ def test_upload_video_handles_duplicate_tags_in_existing(mocker, youtube_mocker)
     _, called_kwargs = mock_upload.call_args
 
     # Duplicates are removed (case-insensitive) and tags are sorted
-    final_tags = called_kwargs["body"]["snippet"]["tags"]
-    assert parse_tags(final_tags) == ["ai", "django", "python"]
+    assert called_kwargs["body"]["snippet"]["tags"] == ["ai", "django", "python"]
 
 
 def test_upload_video_normalizes_all_tags(mocker, youtube_mocker):
@@ -257,8 +256,7 @@ def test_upload_video_normalizes_all_tags(mocker, youtube_mocker):
 
     _, called_kwargs = mock_upload.call_args
 
-    final_tags = called_kwargs["body"]["snippet"]["tags"]
-    tag_list = parse_tags(final_tags)
+    tag_list = called_kwargs["body"]["snippet"]["tags"]
 
     # All tags should be lowercase and sorted
     assert tag_list == sorted(["machine learning", "deep-learning", "ai"])
