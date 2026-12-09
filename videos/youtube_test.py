@@ -363,58 +363,6 @@ def test_update_video_does_not_add_course_tag(
     assert content.metadata["video_metadata"]["video_tags"] == ", ".join(expected_tags)
 
 
-def test_update_video_tags(youtube_mocker):
-    """Test update_video_tags updates only tags for a YouTube video"""
-    youtube_id = "test_video_123"
-    new_tags = "python, django, machine-learning"
-
-    # Mock the list call to return current video data
-    current_snippet = {
-        "title": "Existing Title",
-        "description": "Existing description",
-        "tags": ["old-tag1", "old-tag2"],
-        "categoryId": "27",
-    }
-    youtube_mocker().videos.return_value.list.return_value.execute.return_value = {
-        "items": [{"snippet": current_snippet}]
-    }
-
-    YouTubeApi().update_video_tags(youtube_id, new_tags)
-
-    # Verify it fetched current video data
-    youtube_mocker().videos.return_value.list.assert_called_once_with(
-        part="snippet", id=youtube_id
-    )
-
-    # Verify it updated with modified tags
-    youtube_mocker().videos.return_value.update.assert_called_once()
-    update_call = youtube_mocker().videos.return_value.update.call_args
-
-    assert update_call[1]["part"] == "snippet"
-    assert update_call[1]["body"]["id"] == youtube_id
-    assert update_call[1]["body"]["snippet"]["tags"] == [
-        "python",
-        "django",
-        "machine-learning",
-    ]
-    # Verify other fields are preserved
-    assert update_call[1]["body"]["snippet"]["title"] == "Existing Title"
-    assert update_call[1]["body"]["snippet"]["description"] == "Existing description"
-
-
-def test_update_video_tags_not_found(youtube_mocker):
-    """Test update_video_tags raises exception when video not found"""
-    youtube_id = "nonexistent_video"
-
-    # Mock the list call to return empty items
-    youtube_mocker().videos.return_value.list.return_value.execute.return_value = {
-        "items": []
-    }
-
-    with pytest.raises(YouTubeUploadException, match=r"Video .* not found"):
-        YouTubeApi().update_video_tags(youtube_id, "test-tag")
-
-
 def test_video_status(youtube_mocker):
     """
     Test that the 'video_status' method returns the correct value from the API response

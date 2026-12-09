@@ -358,44 +358,6 @@ class YouTubeApi:
         set_dict_field(metadata, settings.YT_FIELD_TAGS, merged_tags)
         resource.save()
 
-    def update_video_tags(self, youtube_id: str, tags: str):
-        """
-        Update only the tags for a YouTube video.
-
-        Args:
-            youtube_id (str): The YouTube video ID
-            tags (str): Comma-separated tags string
-
-        Returns:
-            dict: YouTube API response
-        """
-        # Get current video snippet to preserve other fields
-        video_response = (
-            self.client.videos().list(part="snippet", id=youtube_id).execute()
-        )
-
-        if not video_response.get("items"):
-            msg = f"Video {youtube_id} not found"
-            raise YouTubeUploadException(msg)
-
-        current_snippet = video_response["items"][0]["snippet"]
-
-        # Update only the tags field
-        current_snippet["tags"] = parse_tags(tags)
-
-        # Update the video with modified snippet
-        return (
-            self.client.videos()
-            .update(
-                part="snippet",
-                body={
-                    "id": youtube_id,
-                    "snippet": current_snippet,
-                },
-            )
-            .execute()
-        )
-
     @classmethod
     def get_all_video_captions(
         cls,
