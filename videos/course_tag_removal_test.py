@@ -14,8 +14,13 @@ from videos.course_tag_removal import (
 )
 from videos.utils import get_course_tag
 from videos.youtube import API_QUOTA_ERROR_MSG
-from websites.constants import RESOURCE_TYPE_VIDEO
-from websites.factories import WebsiteContentFactory, WebsiteFactory
+from websites.constants import PUBLISH_STATUS_SUCCEEDED, RESOURCE_TYPE_VIDEO
+from websites.factories import (
+    WebsiteContentFactory,
+    WebsiteFactory,
+    WebsiteStarterFactory,
+)
+from websites.models import Website, WebsiteContent, WebsiteStarter
 
 pytestmark = pytest.mark.django_db
 
@@ -237,3 +242,68 @@ def test_remove_course_tags_budget(site, quota_limit, updated, remaining):
     assert summary.remaining == remaining
     assert summary.quota_used <= quota_limit
     assert [studio_tags(r) for r in resources].count("Lecture") == updated
+
+
+def test_iter_course_tag_candidates_loads_each_starter_once(mocker):
+    """Sites sharing a starter share one parsed starter config"""
+    starter = WebsiteStarterFactory.create()
+    for name in ("a-course", "b-course"):
+        site = WebsiteFactory.create(
+            name=name, url_path=f"courses/{name}", starter=starter
+        )
+        make_video(site, f"yt_{name}", get_course_tag(site))
+    spy = mocker.spy(WebsiteStarter, "from_db")
+
+    assert list(iter_course_tag_candidates()) == ["yt_a-course", "yt_b-course"]
+    assert spy.call_count == 1
+
+
+def test_remove_course_tags_keeps_concurrent_changes(site):
+    """Changes made while YouTube is updated survive the Studio write"""
+    slug = get_course_tag(site)
+    resource = make_video(site, "yt_1", f"Lecture, {slug}")
+    youtube = mock_youtube({"yt_1": {"title": "T", "tags": ["Lecture", slug]}})
+
+    def publish_and_edit(part, body):
+        Website.objects.filter(pk=site.pk).update(
+            live_publish_status=PUBLISH_STATUS_SUCCEEDED
+        )
+        edited = {**resource.metadata, "description": "Edited meanwhile"}
+        WebsiteContent.objects.filter(pk=resource.pk).update(metadata=edited)
+        return MagicMock()
+
+    youtube.client.videos.return_value.update.side_effect = publish_and_edit
+
+    remove_course_tags(youtube, quota_limit=6500)
+
+    site.refresh_from_db()
+    assert site.live_publish_status == PUBLISH_STATUS_SUCCEEDED
+    assert studio_tags(resource) == "Lecture"
+    assert resource.metadata["description"] == "Edited meanwhile"
+
+
+def test_remove_course_tags_skips_caption_sync(site, mocker):
+    """The Studio write does not start caption or file size syncs"""
+    mock_sync = mocker.patch("videos.signals.sync_video_captions_and_transcripts")
+    mock_file_size = mocker.patch("videos.signals.populate_video_file_size")
+    slug = get_course_tag(site)
+    resource = WebsiteContentFactory.create(
+        website=site,
+        metadata={
+            "resourcetype": RESOURCE_TYPE_VIDEO,
+            "video_metadata": {
+                "youtube_id": "yt_1",
+                "video_tags": f"Lecture, {slug}",
+                "source": "youtube",
+            },
+            "video_files": {"archive_url": "https://archive.org/video.mp4"},
+        },
+    )
+    mock_sync.reset_mock()
+    mock_file_size.reset_mock()
+
+    remove_course_tags(mock_youtube({"yt_1": {"tags": [slug]}}), quota_limit=6500)
+
+    assert studio_tags(resource) == "Lecture"
+    mock_sync.assert_not_called()
+    mock_file_size.delay.assert_not_called()

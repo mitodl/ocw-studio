@@ -81,8 +81,11 @@ def iter_course_tag_candidates() -> Iterator[str]:
         .order_by("website__name", "id")
         .values_list("website_id", "youtube_id", "studio_tags")
     )
-    sites = Website.objects.filter(pk__in={row[0] for row in rows}).select_related(
-        "starter"
+    # prefetch_related shares one parsed starter config across the sites using it
+    sites = (
+        Website.objects.filter(pk__in={row[0] for row in rows})
+        .only("pk", "url_path", "starter")
+        .prefetch_related("starter")
     )
     slugs = {site.pk: get_course_tag(site).lower() for site in sites}
 
@@ -150,13 +153,17 @@ def _remove_from_video(  # noqa: PLR0913
         summary.studio_only += 1
 
     for resource in resources:
-        studio_tags = get_dict_field(resource.metadata, settings.YT_FIELD_TAGS) or ""
+        # Re-read so edits and publish updates made during the YouTube calls survive
+        fresh = WebsiteContent.objects.get(pk=resource.pk)
+        studio_tags = get_dict_field(fresh.metadata, settings.YT_FIELD_TAGS) or ""
         new_studio_tags = strip_course_tags([studio_tags], slugs)
         if new_studio_tags != strip_course_tags([studio_tags], set()):
             set_dict_field(
-                resource.metadata, settings.YT_FIELD_TAGS, ", ".join(new_studio_tags)
+                fresh.metadata, settings.YT_FIELD_TAGS, ", ".join(new_studio_tags)
             )
-            resource.save(update_fields=["metadata", "updated_on"])
+            # Only the tags change, so skip the caption and file size syncs
+            fresh.skip_sync = True
+            fresh.save(update_fields=["metadata", "updated_on"])
     return True
 
 
