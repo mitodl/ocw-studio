@@ -45,7 +45,7 @@ from videos.constants import (
     VideoStatus,
     YouTubeStatus,
 )
-from videos.course_tag_removal import remove_course_tags
+from videos.course_tag_removal import CourseTagRemovalSummary, remove_course_tags
 from videos.exceptions import (
     raise_head_request_error,
     raise_invalid_response_error,
@@ -791,4 +791,8 @@ def remove_youtube_course_tags(quota_limit: int | None = None) -> dict | None:
         summary.remaining,
         summary.quota_used,
     )
+    if summary == CourseTagRemovalSummary():
+        log.info(
+            "No YouTube course tags left to remove. The daily task can be turned off."
+        )
     return asdict(summary)

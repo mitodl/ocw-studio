@@ -1699,3 +1699,20 @@ def test_remove_youtube_course_tags_skips_when_locked(mocker):
 def test_remove_youtube_course_tags_acks_early():
     """A redelivered message must not start a second full-quota run the same day"""
     assert not remove_youtube_course_tags.acks_late
+
+
+def test_remove_youtube_course_tags_logs_when_nothing_left(mocker):
+    """A run that finds no tagged videos says the task can be turned off"""
+    _single_task_lock(mocker, acquired=True)
+    mocker.patch("videos.tasks.is_youtube_enabled", return_value=True)
+    mocker.patch("videos.tasks.YouTubeApi")
+    mocker.patch(
+        "videos.tasks.remove_course_tags", return_value=CourseTagRemovalSummary()
+    )
+    mock_log = mocker.patch("videos.tasks.log")
+
+    remove_youtube_course_tags(quota_limit=6500)
+
+    mock_log.info.assert_any_call(
+        "No YouTube course tags left to remove. The daily task can be turned off."
+    )

@@ -326,3 +326,15 @@ def test_remove_course_tags_charges_failed_list_calls(site):
     assert summary.quota_used == 2
     assert summary.errors == 100
     assert summary.remaining == 1
+
+
+def test_remove_course_tags_nothing_left(site):
+    """With no tagged videos left, a run makes no YouTube calls and spends no quota"""
+    make_video(site, "yt_clean", "Lecture")
+    youtube = mock_youtube({})
+
+    summary = remove_course_tags(youtube, quota_limit=6500)
+
+    youtube.client.videos.return_value.list.assert_not_called()
+    youtube.client.videos.return_value.update.assert_not_called()
+    assert summary == CourseTagRemovalSummary()
