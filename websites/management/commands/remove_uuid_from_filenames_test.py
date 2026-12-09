@@ -10,8 +10,11 @@ from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from content_sync.backends.github import GithubBackend
 from content_sync.models import ContentSyncState
 from gdrive_sync.factories import DriveFileFactory
+from users.factories import UserFactory
+from websites.constants import CONTENT_TYPE_RESOURCE
 from websites.factories import WebsiteContentFactory, WebsiteFactory
 from websites.management.commands import remove_uuid_from_filenames as command_module
 from websites.management.commands.remove_uuid_from_filenames import (
@@ -1109,29 +1112,70 @@ def _website_with_rename():
     return website
 
 
-def test_triggers_sync_after_a_live_run(settings, mock_s3, mock_sync):
+def test_triggers_sync_after_a_live_run(settings, mock_s3, mocker):
     """A live run that changed something pushes it to the configured backend."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
-    website = _website_with_rename()
+    settings.GITHUB_RATE_LIMIT_CHECK = False
+    website = WebsiteFactory.create()
+    operator = UserFactory.create()
+    renamed = WebsiteContentFactory.create(
+        website=website,
+        file=f"sites/{website.name}/{UUID_PREFIX}_doc.pdf",
+        type=CONTENT_TYPE_RESOURCE,
+        is_page_content=True,
+        updated_by=website.owner,
+    )
+    pending = WebsiteContentFactory.create(
+        website=website,
+        type=CONTENT_TYPE_RESOURCE,
+        is_page_content=True,
+        updated_by=website.owner,
+    )
+    state = pending.content_sync_state
+    state.synced_checksum = state.current_checksum
+    state.save(update_fields=["synced_checksum"])
+    pending.title = "Unrelated pending edit"
+    pending.save(update_fields=["title"])
 
-    call_command("remove_uuid_from_filenames", filter=website.name)
+    mocker.patch("content_sync.apis.github.Github")
+    mocker.patch("content_sync.apis.github.get_token")
+    backend = GithubBackend(website)
+    mocker.patch("content_sync.tasks.api.get_sync_backend", return_value=backend)
+    commit = mocker.patch.object(backend.api, "commit_tree")
 
-    mock_sync.assert_called_once_with(website.name)
+    call_command("remove_uuid_from_filenames", filter=website.name, user=operator.email)
+
+    commit.assert_called_once()
+    assert commit.call_args.args[1] == operator
+    renamed.refresh_from_db()
+    assert renamed.updated_by_id == website.owner_id
+    assert renamed.content_sync_state.is_synced
+    state.refresh_from_db()
+    assert not state.is_synced
 
 
-def test_sync_is_scoped_to_the_websites_that_changed(settings, mock_s3, mock_sync):
+def test_sync_is_scoped_to_the_websites_that_changed(
+    settings, mock_s3, mock_sync, mocker
+):
     """An untouched website must not be dragged into the push."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
-    renamed = _website_with_rename()
+    operator = UserFactory.create()
+    renamed_sites = [_website_with_rename(), _website_with_rename()]
     untouched = WebsiteFactory.create()
     WebsiteContentFactory.create(
         website=untouched, file=f"sites/{untouched.name}/plain.pdf"
     )
 
-    call_command("remove_uuid_from_filenames")
+    call_command("remove_uuid_from_filenames", user=operator.email)
 
-    synced = {call.args[0] for call in mock_sync.call_args_list}
-    assert synced == {renamed.name}
+    assert mock_sync.call_args_list == [
+        mocker.call(
+            site.name,
+            commit_user_id=operator.pk,
+            content_ids=[site.websitecontent_set.get().pk],
+        )
+        for site in sorted(renamed_sites, key=lambda site: site.name)
+    ]
 
 
 def test_skip_sync_suppresses_the_sync_task(settings, mock_s3, mock_sync):
@@ -1141,6 +1185,7 @@ def test_skip_sync_suppresses_the_sync_task(settings, mock_s3, mock_sync):
 
     call_command("remove_uuid_from_filenames", filter=website.name, skip_sync=True)
 
+    mock_s3.return_value.copy_object.assert_called_once()
     mock_sync.assert_not_called()
 
 
@@ -1148,14 +1193,17 @@ def test_dry_run_never_triggers_sync(settings, tmp_path, mock_s3, mock_sync):
     """A dry run changes nothing, so there is nothing to push."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     website = _website_with_rename()
+    output_file = tmp_path / "plan.csv"
 
     call_command(
         "remove_uuid_from_filenames",
         filter=website.name,
         dry_run=True,
-        output=str(tmp_path / "plan.csv"),
+        output=str(output_file),
     )
 
+    assert output_file.is_file()
+    mock_s3.return_value.copy_object.assert_not_called()
     mock_sync.assert_not_called()
 
 
@@ -1166,6 +1214,7 @@ def test_no_sync_without_a_content_sync_backend(settings, mock_s3, mock_sync):
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
+    mock_s3.return_value.copy_object.assert_called_once()
     mock_sync.assert_not_called()
 
 
@@ -1173,11 +1222,12 @@ def test_no_sync_when_the_run_changed_nothing(settings, mock_s3, mock_sync):
     """A run with no renames must not kick off a global sync of unrelated sites."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     website = WebsiteFactory.create()
+    operator = UserFactory.create()
     WebsiteContentFactory.create(
         website=website, file=f"sites/{website.name}/plain.pdf"
     )
 
-    call_command("remove_uuid_from_filenames", filter=website.name)
+    call_command("remove_uuid_from_filenames", filter=website.name, user=operator.email)
 
     mock_sync.assert_not_called()
 
@@ -1188,10 +1238,11 @@ def test_sync_failure_is_logged_without_undoing_the_rename(
     """A site that fails to sync keeps its committed rename."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     website = _website_with_rename()
+    operator = UserFactory.create()
     content = WebsiteContent.objects.get(website=website, file__contains=UUID_PREFIX)
     mock_sync.side_effect = OSError("github is unhappy")
 
-    call_command("remove_uuid_from_filenames", filter=website.name)
+    call_command("remove_uuid_from_filenames", filter=website.name, user=operator.email)
 
     content.refresh_from_db()
     assert str(content.file) == f"sites/{website.name}/doc.pdf"
@@ -1999,7 +2050,7 @@ def test_plan_job_hands_referencing_rows_to_the_owning_chunk():
 def test_running_a_chunk_twice_gives_the_same_end_state(mock_s3):
     """A redelivered chunk copies nothing again and changes nothing further."""
     website = WebsiteFactory.create()
-    directory, _ = _contested_trio(website)
+    directory, renamed = _contested_trio(website)
     page = WebsiteContentFactory.create(
         website=website, markdown=f"[c](/{directory}/{UUID_C}_1.jpg)"
     )
@@ -2016,6 +2067,7 @@ def test_running_a_chunk_twice_gives_the_same_end_state(mock_s3):
     assert page.markdown == patched == f"[c](/{directory}/1-3.jpg)"
     assert first["markdown_links"] == [page.pk]
     assert second["markdown_links"] == []
+    assert first["renamed_pks"] == second["renamed_pks"] == [row.pk for row in renamed]
     assert second["renamed"] + second["suffixed"] == 3
 
 
@@ -2057,46 +2109,84 @@ def test_a_failing_chunk_reports_instead_of_raising(mocker, mock_s3):
 
 def test_finish_job_adds_up_the_chunks():
     """One line for the whole job, and the websites to sync."""
-    websites, line = finish_job(
+    websites, line, content_ids = finish_job(
         [
             {
                 "chunk": 0,
                 "renamed": 1,
                 "suffixed": 2,
-                "galleries": [5],
+                "renamed_pks": [1, 2, 3],
+                "content_metadata": [3, 4],
+                "markdown_links": [5],
+                "galleries": [5, 6],
+                "videos": [7],
+                "site_metadata": ["20d2a5e4-b116-4e91-83bd-414742014b54"],
                 "websites": ["b"],
             },
-            {"chunk": 1, "renamed": 3, "errors": 1, "websites": ["a", "b"]},
+            {
+                "chunk": 1,
+                "renamed": 3,
+                "renamed_pks": [8, 9, 10],
+                "galleries": [5],
+                "errors": 1,
+                "websites": ["a", "b"],
+            },
         ],
         skipped=4,
         chunk_count=2,
     )
 
     assert websites == ["a", "b"]
+    assert content_ids == list(range(1, 11))
     assert _counts(line) == {
         "files renamed with a suffix": 2,
-        "content metadata records": 0,
-        "pages with file links": 0,
-        "site metadata records": 0,
-        "gallery pages": 1,
-        "video pages": 0,
+        "content metadata records": 2,
+        "pages with file links": 1,
+        "site metadata records": 1,
+        "gallery pages": 2,
+        "video pages": 1,
     }
     assert "4 skipped, 1 errors" in line
 
 
-def test_a_live_run_queues_the_job_and_returns(mocker, mock_s3):
+def test_a_live_run_queues_the_job_and_returns(mocker, mock_s3, settings):
     """The command only dispatches, the rename happens in the worker."""
+    settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     website = _website_with_rename()
+    operator = UserFactory.create()
     delay = mocker.patch("websites.tasks.rename_uuid_files.delay")
     stdout = StringIO()
 
     call_command(
-        "remove_uuid_from_filenames", filter=website.name, chunk_size=50, stdout=stdout
+        "remove_uuid_from_filenames",
+        filter=website.name,
+        chunk_size=50,
+        stdout=stdout,
+        user=operator.email,
     )
 
-    delay.assert_called_once_with([str(website.uuid)], 50, skip_sync=False)
+    delay.assert_called_once_with(
+        [str(website.uuid)], 50, skip_sync=False, commit_user_id=operator.pk
+    )
     mock_s3.return_value.copy_object.assert_not_called()
     assert "Queued rename job" in stdout.getvalue()
+
+
+@pytest.mark.parametrize(
+    "email",
+    [None, "", "unknown@example.com", "inactive@example.com"],
+    ids=["missing", "blank", "unknown", "inactive"],
+)
+def test_git_sync_requires_an_active_user_before_dispatch(settings, mocker, email):
+    """Reject invalid operators before any rename work is queued."""
+    settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
+    UserFactory.create(email="inactive@example.com", is_active=False)
+    delay = mocker.patch("websites.tasks.rename_uuid_files.delay")
+
+    with pytest.raises(CommandError, match=r"--user.*existing active Studio user"):
+        call_command("remove_uuid_from_filenames", user=email)
+
+    delay.assert_not_called()
 
 
 def test_an_unfiltered_live_run_selects_every_website(mocker, mock_s3):
@@ -2105,7 +2195,7 @@ def test_an_unfiltered_live_run_selects_every_website(mocker, mock_s3):
 
     call_command("remove_uuid_from_filenames")
 
-    delay.assert_called_once_with(None, 500, skip_sync=False)
+    delay.assert_called_once_with(None, 500, skip_sync=False, commit_user_id=None)
 
 
 def test_a_row_replaced_after_planning_is_left_alone(mock_s3):
@@ -2154,7 +2244,7 @@ def test_finish_job_counts_a_redelivered_chunk_once(caplog):
     """A duplicate report is dropped, and a chunk that never reported is named."""
     chunk = {"chunk": 0, "renamed": 0, "suffixed": 2, "websites": ["a"]}
 
-    _, line = finish_job([chunk, dict(chunk)], skipped=0, chunk_count=2)
+    _, line, _ = finish_job([chunk, dict(chunk)], skipped=0, chunk_count=2)
 
     assert _counts(line)["files renamed with a suffix"] == 2
     assert "Rename chunks [1] had not reported" in caplog.text
@@ -2462,6 +2552,9 @@ def test_old_keys_wait_until_the_chunk_patched_its_references(mocker, mock_s3):
     page = WebsiteContentFactory.create(
         website=website, markdown=f"[c](/{directory}/{UUID_C}_1.jpg)"
     )
+    earlier_patch = WebsiteContentFactory.create(
+        website=website, markdown=f"[a](/{directory}/{UUID_A}_1.jpg)"
+    )
     (chunk,), _ = plan_job([str(website.uuid)], chunk_size=500)
     real_patch = command_module._patch_content_row  # noqa: SLF001
 
@@ -2478,12 +2571,14 @@ def test_old_keys_wait_until_the_chunk_patched_its_references(mocker, mock_s3):
     first = run_chunk(0, *chunk)
 
     assert first["incomplete"] is True
+    assert first["markdown_links"] == [earlier_patch.pk]
     mock_s3.return_value.delete_object.assert_not_called()
 
     patcher.side_effect = real_patch
-    second = run_chunk(0, *chunk)
+    second = run_chunk(0, *chunk, previous_summary=first)
 
     assert second["incomplete"] is False
+    assert second["markdown_links"] == [page.pk, earlier_patch.pk]
     assert mock_s3.return_value.delete_object.call_count == 3
     page.refresh_from_db()
     assert page.markdown == f"[c](/{directory}/1-3.jpg)"

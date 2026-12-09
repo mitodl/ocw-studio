@@ -14,6 +14,7 @@ from django.db import transaction
 from django.db.models import Q, TextField
 from django.db.models.functions import Cast
 
+from content_sync.management.utils import get_commit_user
 from content_sync.models import ContentSyncState
 from gdrive_sync.models import DriveFile
 from main.management.commands.filter import WebsiteFilterCommand
@@ -895,13 +896,14 @@ DEFAULT_CHUNK_SIZE = 500
 _CHUNK_COUNTS = ("renamed", "suffixed", "errors")
 # Ids of the rows each chunk patched, by location. A row can be patched by
 # several chunks, so finish_job counts their union.
-_CHUNK_ROWS = (
+_CONTENT_ROWS = (
+    "renamed_pks",
     "content_metadata",
     "markdown_links",
     "galleries",
-    "site_metadata",
     "videos",
 )
+_CHUNK_ROWS = (*_CONTENT_ROWS, "site_metadata")
 
 
 def _selected_contents(website_ids):
@@ -1002,12 +1004,14 @@ class _LogWriter:
         log.log(self.level, message)
 
 
-def run_chunk(chunk_id, assignments, content_pks, website_ids):
+def run_chunk(
+    chunk_id, assignments, content_pks, website_ids, *, previous_summary=None
+):
     """
     Rename and patch one chunk of the plan. Never raises.
 
-    Returns its counts, the ids of the rows it patched and the renamed
-    websites' names, for the chord callback. A task that raised would be
+    Returns its counts, the ids of the rows it renamed or patched and the
+    renamed websites' names, for the chord callback. A task that raised would be
     acknowledged, never retried, and would stop the callback, so failures
     are counted instead. "incomplete" is set when a reference may be left
     unpatched, which only running the chunk again can fix: a renamed file no
@@ -1045,6 +1049,7 @@ def run_chunk(chunk_id, assignments, content_pks, website_ids):
         summary.update(
             renamed=len(result.committed) - suffixed,
             suffixed=suffixed,
+            renamed_pks=sorted(int(task.pk) for task in result.committed),
             errors=result.error_count,
             videos=sorted(videos),
             websites=sorted(
@@ -1071,6 +1076,12 @@ def run_chunk(chunk_id, assignments, content_pks, website_ids):
         log.exception("Rename chunk %s stopped early", chunk_id)
         summary["errors"] += 1
         summary["incomplete"] = True
+    if previous_summary:
+        # A retry won't report a patch that already landed on an earlier attempt.
+        for key in _CHUNK_ROWS:
+            summary[key] = sorted(
+                set(summary[key]).union(previous_summary.get(key, ()))
+            )
     summary["seconds"] = round(time.monotonic() - started, 1)
     log.info(
         "Rename chunk %s finished in %ss: %s",
@@ -1083,7 +1094,7 @@ def run_chunk(chunk_id, assignments, content_pks, website_ids):
 
 def finish_job(summaries, skipped, chunk_count):
     """
-    Add up the chunk summaries, log the job's line, return (websites, line).
+    Add up chunk summaries, log the job's line, return (websites, line, content_ids).
 
     A chunk delivered twice reports twice and is counted once. With Redis
     that extra report can also run the callback before the last chunk
@@ -1130,7 +1141,8 @@ def finish_job(summaries, skipped, chunk_count):
         f"{totals['videos']} video pages synced again"
     )
     log.info("Rename job finished: %s", line)
-    return sorted(websites), line
+    content_ids = sorted({pk for key in _CONTENT_ROWS for pk in rows[key]})
+    return sorted(websites), line, content_ids
 
 
 class Command(WebsiteFilterCommand):
@@ -1159,6 +1171,10 @@ class Command(WebsiteFilterCommand):
             action="store_true",
             default=False,
             help="Whether to skip syncing the changed websites to the backend",
+        )
+        parser.add_argument(
+            "--user",
+            help="Email address of the active Studio user (required when syncing)",
         )
         parser.add_argument(
             "--chunk-size",
@@ -1231,8 +1247,13 @@ class Command(WebsiteFilterCommand):
         if options["chunk_size"] < 1:
             msg = "--chunk-size must be at least 1"
             raise CommandError(msg)
+        should_sync = settings.CONTENT_SYNC_BACKEND and not options["skip_sync"]
+        commit_user_id = get_commit_user(options["user"]).pk if should_sync else None
         task = rename_uuid_files.delay(
-            website_ids, options["chunk_size"], skip_sync=options["skip_sync"]
+            website_ids,
+            options["chunk_size"],
+            skip_sync=options["skip_sync"],
+            commit_user_id=commit_user_id,
         )
         self.stdout.write(
             f"Queued rename job {task.id}. The per-chunk and final summaries "

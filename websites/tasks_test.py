@@ -22,16 +22,29 @@ def mock_sync(mocker):
     return mocker.patch("websites.tasks.sync_website_content")
 
 
-def test_syncs_each_website_in_turn(mock_sync):
+def test_syncs_each_website_in_turn(mock_sync, mocker):
     """Each run syncs one website and queues the rest."""
     first, second = WebsiteFactory.create_batch(2)
 
-    tasks.sync_renamed_websites.delay([first.name, second.name])
+    tasks.sync_renamed_websites.delay(
+        [(first.name, [11, 12]), (second.name, [13])], commit_user_id=42
+    )
 
-    assert [call.args[0] for call in mock_sync.call_args_list] == [
-        first.name,
-        second.name,
+    assert mock_sync.call_args_list == [
+        mocker.call(first.name, commit_user_id=42, content_ids=[11, 12]),
+        mocker.call(second.name, commit_user_id=42, content_ids=[13]),
     ]
+
+
+def test_an_empty_selection_skips_git(mocker, mock_sync):
+    """Skip the sync and its rate limit check when there is no selected content."""
+    website = WebsiteFactory.create()
+    rate_limit_wait = mocker.patch("websites.tasks._git_rate_limit_wait")
+
+    tasks.sync_renamed_websites([(website.name, [])], commit_user_id=42)
+
+    rate_limit_wait.assert_not_called()
+    mock_sync.assert_not_called()
 
 
 def test_a_low_rate_limit_requeues_with_a_capped_countdown(mocker, mock_sync):
@@ -39,11 +52,14 @@ def test_a_low_rate_limit_requeues_with_a_capped_countdown(mocker, mock_sync):
     website = WebsiteFactory.create()
     mocker.patch("websites.tasks._git_rate_limit_wait", return_value=3600)
     requeue = mocker.patch("websites.tasks.sync_renamed_websites.apply_async")
+    selections = [(website.name, [11])]
 
-    tasks.sync_renamed_websites([website.name])
+    tasks.sync_renamed_websites(selections, commit_user_id=42)
 
     mock_sync.assert_not_called()
-    requeue.assert_called_once_with(([website.name],), countdown=1800)
+    requeue.assert_called_once_with(
+        (selections,), kwargs={"commit_user_id": 42}, countdown=1800
+    )
 
 
 def test_a_held_lock_retries_the_site_a_minute_later(mocker, mock_sync):
@@ -51,10 +67,16 @@ def test_a_held_lock_retries_the_site_a_minute_later(mocker, mock_sync):
     first, second = WebsiteFactory.create_batch(2)
     mock_sync.side_effect = BlockingIOError
     requeue = mocker.patch("websites.tasks.sync_renamed_websites.apply_async")
+    selections = [(first.name, [11, 12]), (second.name, [13])]
 
-    tasks.sync_renamed_websites([first.name, second.name])
+    tasks.sync_renamed_websites(selections, commit_user_id=42)
 
-    requeue.assert_called_once_with(([first.name, second.name],), countdown=60)
+    requeue.assert_called_once_with(
+        (selections,), kwargs={"commit_user_id": 42}, countdown=60
+    )
+    mock_sync.assert_called_once_with(
+        first.name, commit_user_id=42, content_ids=[11, 12]
+    )
 
 
 def test_a_rate_limit_hit_mid_sync_requeues_the_site(mocker, mock_sync):
@@ -62,10 +84,13 @@ def test_a_rate_limit_hit_mid_sync_requeues_the_site(mocker, mock_sync):
     website = WebsiteFactory.create()
     mock_sync.side_effect = RateLimitExceededException(403, {}, {})
     requeue = mocker.patch("websites.tasks.sync_renamed_websites.apply_async")
+    selections = [(website.name, [11])]
 
-    tasks.sync_renamed_websites([website.name])
+    tasks.sync_renamed_websites(selections, commit_user_id=42)
 
-    requeue.assert_called_once_with(([website.name],), countdown=1800)
+    requeue.assert_called_once_with(
+        (selections,), kwargs={"commit_user_id": 42}, countdown=1800
+    )
 
 
 def test_a_failing_site_is_logged_and_the_rest_continue(mock_sync, caplog):
@@ -73,7 +98,9 @@ def test_a_failing_site_is_logged_and_the_rest_continue(mock_sync, caplog):
     first, second = WebsiteFactory.create_batch(2)
     mock_sync.side_effect = [OSError("github is unhappy"), None]
 
-    tasks.sync_renamed_websites.delay([first.name, second.name])
+    tasks.sync_renamed_websites.delay(
+        [(first.name, [11]), (second.name, [12])], commit_user_id=42
+    )
 
     assert mock_sync.call_count == 2
     assert first.name in caplog.text
@@ -85,7 +112,7 @@ def test_sync_leaves_publish_status_alone(mock_sync):
         live_publish_status="succeeded", latest_build_id_live=7
     )
 
-    tasks.sync_renamed_websites.delay([website.name])
+    tasks.sync_renamed_websites.delay([(website.name, [11])], commit_user_id=42)
 
     website.refresh_from_db()
     assert website.live_publish_status == "succeeded"
@@ -137,14 +164,18 @@ def eager_retries(monkeypatch):
 @pytest.mark.usefixtures("eager_retries")
 def test_an_incomplete_chunk_is_run_again(mocker):
     """A reference left unpatched is only fixed by running the chunk again."""
+    incomplete = {"incomplete": True, "markdown_links": [11]}
     run_chunk = mocker.patch(
         "websites.tasks.uuid_renames.run_chunk",
-        side_effect=[{"incomplete": True}, {"incomplete": False}],
+        side_effect=[incomplete, {"incomplete": False}],
     )
 
     result = tasks.rename_uuid_files_chunk.delay(0, [], [], [])
 
-    assert run_chunk.call_count == 2
+    assert run_chunk.call_args_list == [
+        mocker.call(0, [], [], [], previous_summary=None),
+        mocker.call(0, [], [], [], previous_summary=incomplete),
+    ]
     assert result.get() == {"incomplete": False}
 
 
