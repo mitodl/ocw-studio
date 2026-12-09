@@ -2107,9 +2107,8 @@ def test_a_redelivered_chunk_syncs_patches_from_the_lost_attempt(
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     website = _website_with_rename()
     resource = website.websitecontent_set.get()
-    page = WebsiteContentFactory.create(
-        website=website, markdown=f"[doc](/{resource.file})"
-    )
+    original_markdown = f"[doc](/{resource.file})"
+    page = WebsiteContentFactory.create(website=website, markdown=original_markdown)
     unrelated = WebsiteContentFactory.create(website=website)
     (other_log_id,) = patch_log.create(1)
     patch_log.record(other_log_id, unrelated.pk, ["markdown_links"])
@@ -2135,8 +2134,33 @@ def test_a_redelivered_chunk_syncs_patches_from_the_lost_attempt(
             website.name, commit_user_id=operator.pk, content_ids=[resource.pk, page.pk]
         )
         assert set(patch_log.load(log_ids)) == {other_log_id}
+
+        # A late delivery must leave edits made after the chunk completed alone.
+        WebsiteContent.objects.filter(pk=page.pk).update(markdown=original_markdown)
+        late_delivery = chunk.apply(task_id=task_id).get()
+        page.refresh_from_db()
+        assert late_delivery["errors"] == 0
+        assert late_delivery["markdown_links"] == []
+        assert page.markdown == original_markdown
     finally:
         patch_log.discard(patch_log.load(log_ids))
+
+
+def test_a_chunk_can_record_patches_after_another_delivery_reports():
+    """A callback can run while another delivery still needs to append patches."""
+    (log_id,) = patch_log.create(1)
+    tasks.finish_uuid_rename(
+        [{"chunk": 0, "patch_log_id": log_id, "errors": 1, "incomplete": False}],
+        skipped=0,
+        chunk_count=1,
+        skip_sync=False,
+    )
+
+    assert patch_log.record(log_id, 42, ["markdown_links"])
+
+    assert list(patch_log.patches(patch_log.load([log_id]))) == [
+        [42, ["markdown_links"]]
+    ]
 
 
 def test_a_chunk_redelivered_after_its_renames_still_patches_them(mock_s3):

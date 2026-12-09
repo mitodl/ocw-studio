@@ -123,13 +123,11 @@ def rename_uuid_files(website_ids, chunk_size, *, skip_sync, commit_user_id=None
     }
     if not chunks:
         return finish_uuid_rename.delay([], **finish).id
-    patch_log_ids = (
-        patch_log.create(len(chunks))
-        if commit_user_id is not None
-        and not skip_sync
-        and settings.CONTENT_SYNC_BACKEND
-        else [None] * len(chunks)
-    )
+    if commit_user_id is not None and not skip_sync and settings.CONTENT_SYNC_BACKEND:
+        patch_log_ids = patch_log.create(len(chunks))
+        log.info("Allocated UUID rename scratch log OIDs %s", patch_log_ids)
+    else:
+        patch_log_ids = [None] * len(chunks)
     header = [
         rename_uuid_files_chunk.si(index, *chunk, patch_log_id=log_id)
         for index, (chunk, log_id) in enumerate(zip(chunks, patch_log_ids, strict=True))
@@ -218,5 +216,13 @@ def finish_uuid_rename(
             [(name, content_ids_by_site[name]) for name in websites],
             commit_user_id=commit_user_id,
         )
-    patch_log.discard(logs)
+    # A delivery that lost a file update can report before the winner is done.
+    unfinished_logs = {
+        summary.get("patch_log_id")
+        for summary in summaries
+        if summary.get("errors") != 0 or summary.get("incomplete")
+    }
+    patch_log.discard(
+        {log_id: data for log_id, data in logs.items() if log_id not in unfinished_logs}
+    )
     return websites

@@ -601,19 +601,20 @@ def _patch_content_row(  # noqa: PLR0913
             updates["metadata"] = metadata
         if not updates:
             return {}
-        WebsiteContent.objects.filter(pk=pk).update(**updates)
-        _refresh_sync_states([pk])
         changes = {
             "galleries": int(gallery),
             "markdown_links": int(links),
             "content_metadata": int(metadata_changed),
         }
-        if patch_log_id is not None:
-            # Commit the patch and its record together so worker loss cannot
-            # leave Git sync unaware of a change already saved in Studio.
-            patch_log.record(
-                patch_log_id, pk, [part for part, changed in changes.items() if changed]
-            )
+        # Commit the patch and its record together so worker loss cannot
+        # leave Git sync unaware of a change already saved in Studio.
+        if patch_log_id is not None and not patch_log.record(
+            patch_log_id, pk, [part for part, changed in changes.items() if changed]
+        ):
+            # A successful delivery already finished and its log was consumed.
+            return {}
+        WebsiteContent.objects.filter(pk=pk).update(**updates)
+        _refresh_sync_states([pk])
     return changes
 
 

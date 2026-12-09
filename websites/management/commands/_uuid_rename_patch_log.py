@@ -25,19 +25,26 @@ def _lock(cursor, log_id):
 
 
 def record(log_id, content_id, parts):
-    """Append a patch in the same transaction as the content update."""
+    """Append a patch transactionally, returning False if the log was consumed."""
     entry = json.dumps((content_id, parts)).encode() + b"\n"
     with transaction.atomic(savepoint=False), connection.cursor() as cursor:
         _lock(cursor, log_id)
-        cursor.execute("SELECT lo_open(%s::oid, %s)", [log_id, _INV_WRITE])
-        (descriptor,) = cursor.fetchone()
+        cursor.execute(
+            "SELECT lo_open(oid, %s) FROM pg_largeobject_metadata WHERE oid = %s::oid",
+            [_INV_WRITE, log_id],
+        )
+        opened = cursor.fetchone()
+        if opened is None:
+            return False
+        (descriptor,) = opened
         cursor.execute("SELECT lo_lseek64(%s, 0, %s)", [descriptor, SEEK_END])
         cursor.execute("SELECT lowrite(%s, %s)", [descriptor, entry])
         cursor.execute("SELECT lo_close(%s)", [descriptor])
+    return True
 
 
 def load(log_ids):
-    """Read the logs for reported chunks, skipping logs already discarded."""
+    """Read the logs for reported chunks, skipping missing logs."""
     if not log_ids:
         return {}
     with connection.cursor() as cursor:
@@ -57,7 +64,7 @@ def patches(logs):
 
 
 def discard(logs):
-    """Remove completed logs after their patches have been handed to Git sync."""
+    """Remove completed logs that still match the callback's snapshot."""
     for log_id, data in logs.items():
         with transaction.atomic(), connection.cursor() as cursor:
             _lock(cursor, log_id)
