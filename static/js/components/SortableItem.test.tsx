@@ -44,6 +44,16 @@ describe("SortableItem", () => {
     expect(screen.getByText("16.63J · Spring 2016")).toBeInTheDocument()
   })
 
+  it("should separate the subtitle from the title for screen readers", () => {
+    const { container } = renderItem({ subtitle: "16.63J · Spring 2016" })
+    // the item's accessible name is built from this text, so without the
+    // visually hidden comma it would run together as "A TITLE16.63J"
+    expect(container.querySelector(".title")?.textContent).toBe(
+      "A TITLE, 16.63J · Spring 2016",
+    )
+    expect(screen.getByText(",", { exact: false })).toHaveClass("sr-only")
+  })
+
   it("should include a delete button", async () => {
     const user = userEvent.setup()
     renderItem()

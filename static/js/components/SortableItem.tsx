@@ -42,7 +42,12 @@ export default function SortableItem<T>(props: Props<T>): JSX.Element {
       <div className="title">
         {title}
         {subtitle ? (
-          <span className="course-option-subtitle ml-2">{subtitle}</span>
+          <>
+            {/* the margin only separates them visually; without this the
+                accessible name runs the two together ("TitleSubtitle") */}
+            <span className="sr-only">, </span>
+            <span className="course-option-subtitle ml-2">{subtitle}</span>
+          </>
         ) : null}
       </div>
       <span
