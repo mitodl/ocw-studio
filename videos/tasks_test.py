@@ -211,7 +211,7 @@ def test_upload_youtube_videos_error(mocker, youtube_video_files_new):
 
 def test_upload_youtube_videos_saves_tags_to_metadata(mocker, mocked_celery):
     """
-    Test that tags (including course tag) are saved back to WebsiteContent metadata after upload
+    Test that tags are saved back to WebsiteContent metadata after upload
     """
     # Create a website with course configuration
     website = WebsiteFactory.create(
@@ -256,7 +256,7 @@ def test_upload_youtube_videos_saves_tags_to_metadata(mocker, mocked_celery):
             "id": mock_youtube_id,
             "status": {"uploadStatus": "uploaded"},
         },
-        "python, django, test-course-fall-2020",  # merged tags
+        "django, python",  # normalized tags
     )
 
     # Run the upload task
@@ -270,13 +270,9 @@ def test_upload_youtube_videos_saves_tags_to_metadata(mocker, mocked_celery):
     assert video_file.destination_id == mock_youtube_id
     assert video_file.status == VideoFileStatus.UPLOADED
 
-    # Verify tags were saved to metadata with course tag appended
+    # Verify the tags returned by the upload were saved to metadata
     saved_tags = video_content.metadata["video_metadata"]["video_tags"]
-    assert "python" in saved_tags
-    assert "django" in saved_tags
-    assert "test-course-fall-2020" in saved_tags
-
-    assert saved_tags == "python, django, test-course-fall-2020"
+    assert saved_tags == "django, python"
 
 
 def test_upload_youtube_videos_passes_existing_tags_as_kwarg(mocker, mocked_celery):

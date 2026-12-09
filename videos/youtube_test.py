@@ -21,7 +21,7 @@ from videos.constants import (
 )
 from videos.factories import VideoFactory, VideoFileFactory
 from videos.messages import YouTubeUploadFailureMessage, YouTubeUploadSuccessMessage
-from videos.utils import get_course_tag, parse_tags
+from videos.utils import parse_tags
 from videos.youtube import (
     CAPTION_UPLOAD_NAME,
     YouTubeApi,
@@ -172,19 +172,18 @@ def test_upload_errors_retryable(mocker, youtube_mocker, error, retryable):
 def test_upload_video_long_fields(mocker, youtube_mocker):
     """
     Test that the upload_youtube_video task truncates title and description if too long
-    and includes course slug as tag
+    and sends no tags when the resource has none
     """
     name = "".join(random.choice(string.ascii_lowercase) for c in range(105))  # noqa: S311
     video_file = VideoFileFactory.create()
     video_file.video.source_key = video_file.s3_key.replace("file_", name)
     mocker.patch("videos.youtube.resumable_upload")
     mock_upload = youtube_mocker().videos.return_value.insert
-    YouTubeApi().upload_video(video_file)
+    _response, merged_tags = YouTubeApi().upload_video(video_file)
     _called_args, called_kwargs = mock_upload.call_args
     assert called_kwargs["body"]["snippet"]["title"] == f"{name[:97]}..."
-    # Verify course slug is included as tag
-    course_slug = get_course_tag(video_file.video.website)
-    assert called_kwargs["body"]["snippet"]["tags"] == course_slug
+    assert "tags" not in called_kwargs["body"]["snippet"]
+    assert merged_tags is None
 
 
 @pytest.mark.parametrize("notify", [True, False])
@@ -202,36 +201,23 @@ def test_upload_notify_subscribers(mocker, youtube_mocker, notify):
     assert called_kwargs["notifySubscribers"] is notify
 
 
-def test_upload_video_prevents_duplicate_course_tag(mocker, youtube_mocker):
+def test_upload_video_does_not_add_course_tag(mocker, youtube_mocker):
     """
-    Test that upload_video doesn't add duplicate course tag if it already exists in existing_tags.
+    Test that upload_video sends only the resource's own tags, without the course slug.
     """
-    video_file = VideoFileFactory.create()
-    course_slug = get_course_tag(video_file.video.website)
-
-    # existing_tags already contains the course slug in different case
-    existing_tags_with_course = f"Python, Django, {course_slug.upper()}"
+    website = WebsiteFactory.create(url_path="courses/test-course-fall-2020")
+    video_file = VideoFileFactory.create(video__website=website)
 
     mocker.patch("videos.youtube.resumable_upload")
     mock_upload = youtube_mocker().videos.return_value.insert
 
-    YouTubeApi().upload_video(video_file, existing_tags=existing_tags_with_course)
-
-    _, called_kwargs = mock_upload.call_args
-
-    # Verify the course tag appears only once in the final tags
-    final_tags = called_kwargs["body"]["snippet"]["tags"]
-    tag_list = parse_tags(final_tags)
-
-    # Count occurrences of normalized course_slug
-    normalized_course_slug = course_slug.lower()
-    course_tag_count = tag_list.count(normalized_course_slug)
-    assert course_tag_count == 1, (
-        f"Course tag '{normalized_course_slug}' should appear exactly once, but appears {course_tag_count} times"
+    _response, merged_tags = YouTubeApi().upload_video(
+        video_file, existing_tags="Python, Django"
     )
 
-    # Verify tags are sorted alphabetically
-    assert tag_list == sorted(tag_list)
+    _, called_kwargs = mock_upload.call_args
+    assert called_kwargs["body"]["snippet"]["tags"] == "django, python"
+    assert merged_tags == "django, python"
 
 
 def test_upload_video_handles_duplicate_tags_in_existing(mocker, youtube_mocker):
@@ -239,7 +225,6 @@ def test_upload_video_handles_duplicate_tags_in_existing(mocker, youtube_mocker)
     Test that upload_video handles duplicate tags within existing_tags properly.
     """
     video_file = VideoFileFactory.create()
-    course_slug = get_course_tag(video_file.video.website)
 
     # existing_tags has duplicate tags in different cases and with whitespace
     existing_tags = "Python, django, PYTHON,  AI  , Django"
@@ -251,21 +236,9 @@ def test_upload_video_handles_duplicate_tags_in_existing(mocker, youtube_mocker)
 
     _, called_kwargs = mock_upload.call_args
 
-    # Verify tags are sent to YouTube
+    # Duplicates are removed (case-insensitive) and tags are sorted
     final_tags = called_kwargs["body"]["snippet"]["tags"]
-    tag_list = parse_tags(final_tags)
-
-    # Verify course tag was added (normalized)
-    normalized_course_slug = course_slug.lower()
-    assert normalized_course_slug in tag_list
-
-    # Verify duplicates were removed (case-insensitive)
-    assert tag_list.count("python") == 1
-    assert tag_list.count("django") == 1
-    assert tag_list.count("ai") == 1
-
-    # Verify tags are sorted alphabetically
-    assert tag_list == sorted(tag_list)
+    assert parse_tags(final_tags) == ["ai", "django", "python"]
 
 
 def test_upload_video_normalizes_all_tags(mocker, youtube_mocker):
@@ -273,7 +246,6 @@ def test_upload_video_normalizes_all_tags(mocker, youtube_mocker):
     Test that upload_video normalizes all tags (lowercase, strip whitespace).
     """
     video_file = VideoFileFactory.create()
-    course_slug = get_course_tag(video_file.video.website)
 
     # existing_tags with mixed case and whitespace
     existing_tags = "  Machine Learning  , Deep-LEARNING, AI  "
@@ -289,56 +261,7 @@ def test_upload_video_normalizes_all_tags(mocker, youtube_mocker):
     tag_list = parse_tags(final_tags)
 
     # All tags should be lowercase and sorted
-    expected_tags = sorted(
-        ["machine learning", "deep-learning", "ai", course_slug.lower()]
-    )
-    assert tag_list == expected_tags
-
-
-def test_upload_video_handles_no_existing_tags_only_course_slug(mocker, youtube_mocker):
-    """
-    Test that upload_video properly handles case where only course slug exists.
-    """
-    video_file = VideoFileFactory.create()
-    course_slug = get_course_tag(video_file.video.website)
-
-    mocker.patch("videos.youtube.resumable_upload")
-    mock_upload = youtube_mocker().videos.return_value.insert
-
-    # No existing tags provided
-    YouTubeApi().upload_video(video_file, existing_tags=None)
-
-    _, called_kwargs = mock_upload.call_args
-
-    final_tags = called_kwargs["body"]["snippet"]["tags"]
-    tag_list = parse_tags(final_tags)
-
-    # Should only contain normalized course slug
-    assert tag_list == [course_slug.lower()]
-
-
-def test_upload_video_handles_existing_tags_no_course_slug(mocker, youtube_mocker):
-    """
-    Test that upload_video handles existing tags when website has no course slug.
-    """
-    video_file = VideoFileFactory.create()
-    # Mock get_course_tag to return None
-    mocker.patch("videos.youtube.get_course_tag", return_value=None)
-
-    existing_tags = "Python, Django, AI"
-
-    mocker.patch("videos.youtube.resumable_upload")
-    mock_upload = youtube_mocker().videos.return_value.insert
-
-    YouTubeApi().upload_video(video_file, existing_tags=existing_tags)
-
-    _, called_kwargs = mock_upload.call_args
-
-    final_tags = called_kwargs["body"]["snippet"]["tags"]
-    tag_list = parse_tags(final_tags)
-
-    # Should contain normalized existing tags (no course slug)
-    assert tag_list == ["ai", "django", "python"]
+    assert tag_list == sorted(["machine learning", "deep-learning", "ai"])
 
 
 @pytest.mark.parametrize("privacy", [None, "public"])
@@ -364,8 +287,7 @@ def test_update_video(settings, mocker, youtube_mocker, privacy):
 
     expected_title = f"{' '.join([title.replace('>', '') for _ in range(9)])}..."
     expected_desc = f"{' '.join([description.replace('>', '') for _ in range(499)])}..."
-    # Course URL slug should be automatically added to tags (as a sorted list)
-    expected_tags = sorted(parse_tags(f"{tags}, {get_course_tag(content.website)}"))
+    expected_tags = parse_tags(tags)
 
     assert len(content.title) > YT_MAX_LENGTH_TITLE
     assert (
@@ -402,24 +324,29 @@ def test_update_video(settings, mocker, youtube_mocker, privacy):
     mock_update_caption.assert_called_once_with(content, youtube_id)
 
 
-def test_update_video_prevents_duplicate_course_tag(settings, mocker, youtube_mocker):
+@pytest.mark.parametrize(
+    ("studio_tags", "expected_tags"),
+    [
+        ("Python, Django", ["django", "python"]),
+        ("", []),
+    ],
+)
+def test_update_video_does_not_add_course_tag(
+    settings, mocker, youtube_mocker, studio_tags, expected_tags
+):
     """
-    Test that update_video doesn't add duplicate course tag if it already exists in video_tags.
+    update_video should send only the tags set in Studio, so a course tag removed
+    in Studio stays removed after publish.
     """
-    course_slug = "test-course-fall-2020"
-    youtube_id = "test_video_update_dupes"
-
-    # Tags already include the course slug
-    tags_with_course = f"python, django, {course_slug}"
-
+    youtube_id = "test_video_no_course_tag"
     content = WebsiteContentFactory.create(
-        website__url_path=f"courses/{course_slug}",
+        website__url_path="courses/test-course-fall-2020",
         metadata={
             "resourcetype": RESOURCE_TYPE_VIDEO,
             "video_metadata": {
                 "youtube_description": "Test video description",
                 "youtube_id": youtube_id,
-                "video_tags": tags_with_course,
+                "video_tags": studio_tags,
             },
         },
     )
@@ -428,16 +355,12 @@ def test_update_video_prevents_duplicate_course_tag(settings, mocker, youtube_mo
 
     YouTubeApi().update_video(content)
 
-    # Get the tags that were sent in the update call
     calls = youtube_mocker().videos.return_value.update.call_args_list
     snippet_call = next(call for call in calls if call[1]["part"] == "snippet")
-    sent_tags = snippet_call[1]["body"]["snippet"]["tags"]
+    assert snippet_call[1]["body"]["snippet"]["tags"] == expected_tags
 
-    # Verify course tag appears only once
-    course_tag_count = sent_tags.count(course_slug)
-    assert course_tag_count == 1, (
-        f"Course tag '{course_slug}' should appear exactly once, but appears {course_tag_count} times"
-    )
+    content.refresh_from_db()
+    assert content.metadata["video_metadata"]["video_tags"] == ", ".join(expected_tags)
 
 
 def test_update_video_tags(youtube_mocker):

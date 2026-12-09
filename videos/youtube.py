@@ -28,7 +28,7 @@ from videos.constants import (
 )
 from videos.messages import YouTubeUploadFailureMessage, YouTubeUploadSuccessMessage
 from videos.models import VideoFile
-from videos.utils import get_course_tag, get_tags_with_course, parse_tags
+from videos.utils import normalize_tags, parse_tags
 from websites.api import is_ocw_site
 from websites.constants import RESOURCE_TYPE_VIDEO
 from websites.utils import get_dict_field, get_dict_query_field, set_dict_field
@@ -241,20 +241,8 @@ class YouTubeApi:
         }
 
         merged_tags = None
-        course_slug = get_course_tag(videofile.video.website)
-
-        # Process tags if we have either existing tags or a course slug
-        if existing_tags or course_slug:
-            # parse_tags returns lowercased and stripped tags
-            all_tags = set(parse_tags(existing_tags or ""))
-
-            # Normalize and add course slug if provided and not empty
-            if course_slug and course_slug not in all_tags:
-                all_tags.add(course_slug)
-
-            # Sort alphabetically
-            merged_tags = ", ".join(sorted(all_tags))
-
+        if existing_tags:
+            merged_tags = normalize_tags(existing_tags)
             request_body["snippet"]["tags"] = merged_tags
 
         with Reader(settings.AWS_STORAGE_BUCKET_NAME, videofile.s3_key) as s3_stream:
@@ -342,10 +330,7 @@ class YouTubeApi:
         if speakers:
             description = f"{description}\n\nSpeakers: {speakers}"
         youtube_id = get_dict_field(metadata, settings.YT_FIELD_ID)
-        course_slug = get_course_tag(resource.website)
-
-        # Get merged tags with course slug
-        merged_tags = get_tags_with_course(metadata, course_slug)
+        merged_tags = normalize_tags(get_dict_field(metadata, settings.YT_FIELD_TAGS))
 
         self.client.videos().update(
             part="snippet",
