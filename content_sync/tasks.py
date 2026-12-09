@@ -357,8 +357,16 @@ def upsert_s3_bucket_sync_pipeline(
 
 @app.task(acks_late=True, autoretry_for=(BlockingIOError,), retry_backoff=True)
 @single_task(10)
-def sync_website_content(website_name: str):
+def sync_website_content(
+    website_name: str,
+    *,
+    commit_user_id: int | None = None,
+    content_ids: list[int] | None = None,
+):
     """Commit any unsynced files to the backend for a website"""
+    if content_ids == []:
+        return
+
     try:
         website = Website.objects.get(name=website_name)
     except Website.DoesNotExist:
@@ -367,8 +375,17 @@ def sync_website_content(website_name: str):
             website_name,
         )
     else:
+        sync_kwargs = {}
+        if commit_user_id is not None:
+            sync_kwargs["commit_user"] = User.objects.get(
+                pk=commit_user_id, is_active=True
+            )
+        if content_ids is not None:
+            sync_kwargs["query_set"] = WebsiteContent.all_objects.filter(
+                website=website, pk__in=content_ids
+            )
         backend = api.get_sync_backend(website)
-        backend.sync_all_content_to_backend()
+        backend.sync_all_content_to_backend(**sync_kwargs)
 
 
 @app.task(acks_late=True)

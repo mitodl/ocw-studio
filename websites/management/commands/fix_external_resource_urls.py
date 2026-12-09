@@ -2,10 +2,12 @@
 
 import csv
 import re
+from collections import defaultdict
 
 from django.conf import settings
 from mitol.common.utils import now_in_utc
 
+from content_sync.management.utils import get_commit_user
 from content_sync.tasks import sync_website_content
 from main.management.commands.filter import WebsiteFilterCommand
 from websites.constants import CONTENT_TYPE_EXTERNAL_RESOURCE
@@ -45,12 +47,22 @@ class Command(WebsiteFilterCommand):
             default=False,
             help="Whether to skip syncing affected websites to the backend",
         )
+        parser.add_argument(
+            "--user",
+            help="Email address of the active Studio user (required when syncing)",
+        )
 
     def handle(self, *args, **options):
         """Find and optionally fix external-resource URLs with control characters."""
         super().handle(*args, **options)
         commit_changes = options["commit"]
         csv_output = options["out"]
+        should_sync = (
+            commit_changes
+            and settings.CONTENT_SYNC_BACKEND
+            and not options["skip_sync"]
+        )
+        commit_user = get_commit_user(options["user"]) if should_sync else None
 
         candidates = WebsiteContent.objects.filter(
             type=CONTENT_TYPE_EXTERNAL_RESOURCE
@@ -74,7 +86,7 @@ class Command(WebsiteFilterCommand):
             )
             if commit_changes:
                 content.metadata["external_url"] = cleaned_url
-                content.save()
+                content.save(update_fields=["metadata", "updated_on"])
 
         self.stdout.write(
             f"Found {len(modified_content)} external-resource(s) with control "
@@ -86,19 +98,20 @@ class Command(WebsiteFilterCommand):
             self.stdout.write(f"Writing affected content to csv file {csv_output}")
             self.write_to_csv(csv_output, modified_content)
 
-        if (
-            settings.CONTENT_SYNC_BACKEND
-            and commit_changes
-            and modified_content
-            and not options["skip_sync"]
-        ):
-            website_names = sorted({row["website_name"] for row in modified_content})
+        if commit_user is not None and modified_content:
+            content_ids_by_site = defaultdict(list)
+            for row in modified_content:
+                content_ids_by_site[row["website_name"]].append(row["pk_id"])
             self.stdout.write(
-                f"Syncing {len(website_names)} affected website(s) to the backend"
+                f"Syncing {len(content_ids_by_site)} affected website(s) to the backend"
             )
             start = now_in_utc()
-            for website_name in website_names:
-                task = sync_website_content.delay(website_name)
+            for website_name, content_ids in sorted(content_ids_by_site.items()):
+                task = sync_website_content.delay(
+                    website_name,
+                    commit_user_id=commit_user.pk,
+                    content_ids=sorted(content_ids),
+                )
                 task.get()
             total_seconds = (now_in_utc() - start).total_seconds()
             self.stdout.write(f"Backend sync finished, took {total_seconds} seconds")
