@@ -59,6 +59,29 @@ class TestSettings(TestCase):
         self.addCleanup(cleanup_settings)
         return vars(sys.modules["main.settings"])
 
+    def test_remove_youtube_course_tags_beat_entry(self):
+        """Beat removes course tags daily at 09:00 UTC, only on production"""
+        settings_vars = self.patch_settings(
+            {**REQUIRED_SETTINGS, "OCW_STUDIO_ENVIRONMENT": "production"}
+        )
+        entry = settings_vars["CELERY_BEAT_SCHEDULE"]["remove-youtube-course-tags"]
+        assert entry["task"] == "videos.tasks.remove_youtube_course_tags"
+        assert entry["schedule"] == crontab(minute=0, hour=9)
+        assert entry["kwargs"] == {"quota_limit": 6500}
+
+        for values in (
+            {"OCW_STUDIO_ENVIRONMENT": "rc"},
+            {
+                "OCW_STUDIO_ENVIRONMENT": "production",
+                "YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT": "0",
+            },
+        ):
+            settings_vars = self.patch_settings({**REQUIRED_SETTINGS, **values})
+            assert (
+                "remove-youtube-course-tags"
+                not in (settings_vars["CELERY_BEAT_SCHEDULE"])
+            )
+
     def test_s3_settings(self):
         """Verify that we enable and configure S3 with a variable"""
         # Unset, we don't do S3
@@ -181,11 +204,3 @@ class TestSettings(TestCase):
         """Max connections for redis pool should be set to the default"""
         r = get_redis_connection("redis")
         assert r.connection_pool.max_connections == settings.REDIS_MAX_CONNECTIONS
-
-
-def test_remove_youtube_course_tags_beat_entry():
-    """Beat removes course tags once a day at 09:00 UTC within 6500 quota units"""
-    entry = settings.CELERY_BEAT_SCHEDULE["remove-youtube-course-tags"]
-    assert entry["task"] == "videos.tasks.remove_youtube_course_tags"
-    assert entry["schedule"] == crontab(minute=0, hour=9)
-    assert entry["kwargs"] == {"quota_limit": 6500}

@@ -793,7 +793,8 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 
-if YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT > 0:
+if YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT > 0 and ENVIRONMENT in PRODUCTION_NAMES:
+    # Production only: RC's database holds production YouTube IDs.
     # A fixed time of day, just after YouTube's midnight Pacific quota reset.
     # Beat's schedule file lives in the pod, so a 24 hour interval would start
     # over whenever the pod restarts.

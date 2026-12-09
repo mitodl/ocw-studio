@@ -1694,3 +1694,8 @@ def test_remove_youtube_course_tags_skips_when_locked(mocker):
     mock_redis.lock.assert_called_once_with(
         "remove_youtube_course_tags-id-single", timeout=60 * 60
     )
+
+
+def test_remove_youtube_course_tags_acks_early():
+    """A redelivered message must not start a second full-quota run the same day"""
+    assert not remove_youtube_course_tags.acks_late

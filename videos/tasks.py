@@ -763,7 +763,7 @@ def backfill_caption_or_transcript_file_size(self, resource_id: int):
         raise self.retry(exc=exc) from exc
 
 
-@app.task(acks_late=True)
+@app.task
 @single_task(timeout=YT_COURSE_TAG_REMOVAL_LOCK_TTL, raise_block=False, per_arg=False)
 def remove_youtube_course_tags(quota_limit: int | None = None) -> dict | None:
     """
