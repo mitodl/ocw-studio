@@ -26,7 +26,7 @@ def get_commit_user(email: str | None) -> User:
         raise CommandError(msg) from exc
 
 
-def _run_deferred_tasks(tasks):
+def run_deferred_tasks(tasks):
     """Wait for the postponed tasks and return the checksums they report."""
     results = {}
     for pk, signature in sorted(tasks.items()):
@@ -59,7 +59,7 @@ def sync_repaired_content(stdout, *, enabled: bool, user_email: str | None = Non
     def sync():
         if repair.tasks:
             stdout.write(f"Waiting for {len(repair.tasks)} deferred tasks")
-        content_ids = repair.prepare_sync(_run_deferred_tasks(repair.tasks))
+        content_ids = repair.prepare_sync(run_deferred_tasks(repair.tasks))
         stdout.write(f"Syncing {len(content_ids)} content records")
         start = now_in_utc()
         task = sync_unsynced_websites.delay(

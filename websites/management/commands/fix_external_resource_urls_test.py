@@ -4,8 +4,11 @@ import csv
 from io import StringIO
 
 import pytest
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 
+from content_sync.backends.github import GithubBackend
+from content_sync.tasks import sync_website_content
+from users.factories import UserFactory
 from websites.constants import CONTENT_TYPE_EXTERNAL_RESOURCE, CONTENT_TYPE_RESOURCE
 from websites.factories import WebsiteContentFactory, WebsiteFactory
 from websites.models import Website
@@ -66,6 +69,7 @@ def test_cleans_control_characters(
 
     content.refresh_from_db()
     assert content.metadata["external_url"] == expected_cleaned, label
+    mock_sync_task.assert_not_called()
 
 
 def test_leaves_clean_url_untouched(mock_sync_task):
@@ -235,33 +239,72 @@ def test_marks_website_dirty_after_fix(mock_sync_task):
     assert website.has_unpublished_draft is True
 
 
-def test_triggers_sync_when_committed(settings, mock_sync_task):
+def test_triggers_sync_when_committed(settings, mock_sync_task, mocker):
     """A committed run with affected content syncs that content's website."""
     # pytest overrides CONTENT_SYNC_BACKEND to "" globally (pyproject.toml) to keep
     # the suite from touching a real backend; restore a truthy value to exercise
     # the branch that's actually gated on it.
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     website = WebsiteFactory.create()
-    WebsiteContentFactory.create(
+    commit_user = UserFactory.create()
+    resource = WebsiteContentFactory.create(
         website=website,
         type=CONTENT_TYPE_EXTERNAL_RESOURCE,
         metadata={"external_url": "http://www.gutenberg.org/etext/768\n"},
+        is_page_content=True,
+        updated_by=website.owner,
+    )
+    pending = WebsiteContentFactory.create(
+        website=website, is_page_content=True, updated_by=website.owner
+    )
+    state = pending.content_sync_state
+    state.synced_checksum = state.current_checksum
+    state.save(update_fields=["synced_checksum"])
+    pending.title = "Unrelated pending edit"
+    pending.save(update_fields=["title"])
+
+    mocker.patch("content_sync.apis.github.Github")
+    mocker.patch("content_sync.apis.github.get_token")
+    backend = GithubBackend(website)
+    mocker.patch("content_sync.tasks.api.get_sync_backend", return_value=backend)
+    commit = mocker.patch.object(backend.api, "commit_tree")
+    mock_sync_task.side_effect = lambda *args, **kwargs: sync_website_content.apply(
+        args=args, kwargs=kwargs
     )
 
-    call_command("fix_external_resource_urls", commit=True)
+    call_command("fix_external_resource_urls", commit=True, user=commit_user.email)
 
-    mock_sync_task.assert_called_once_with(website.name)
+    mock_sync_task.assert_called_once_with(
+        website.name, commit_user_id=commit_user.pk, content_ids=[resource.pk]
+    )
+    commit.assert_called_once()
+    assert commit.call_args.args[1] == commit_user
+    resource.refresh_from_db()
+    assert resource.updated_by_id == website.owner_id
+    assert resource.content_sync_state.is_synced
+    state.refresh_from_db()
+    assert not state.is_synced
 
 
-def test_sync_scoped_to_affected_websites_only(settings, mock_sync_task):
+def test_sync_scoped_to_affected_websites_only(settings, mock_sync_task, mocker):
     """A committed run only syncs websites it actually modified, not every unsynced site."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
-    affected_website = WebsiteFactory.create()
+    commit_user = UserFactory.create()
+    first_site = WebsiteFactory.create(name="first-site")
+    second_site = WebsiteFactory.create(name="second-site")
     unaffected_website = WebsiteFactory.create()
-    WebsiteContentFactory.create(
-        website=affected_website,
+    first_site_resources = [
+        WebsiteContentFactory.create(
+            website=first_site,
+            type=CONTENT_TYPE_EXTERNAL_RESOURCE,
+            metadata={"external_url": f"http://example.com/{path}\n"},
+        )
+        for path in ("a", "b")
+    ]
+    second_site_resource = WebsiteContentFactory.create(
+        website=second_site,
         type=CONTENT_TYPE_EXTERNAL_RESOURCE,
-        metadata={"external_url": "http://example.com/bad\n"},
+        metadata={"external_url": "http://example.com/c\n"},
     )
     WebsiteContentFactory.create(
         website=unaffected_website,
@@ -269,16 +312,60 @@ def test_sync_scoped_to_affected_websites_only(settings, mock_sync_task):
         metadata={"external_url": "http://example.com/already-clean"},
     )
 
-    call_command("fix_external_resource_urls", commit=True)
+    calls = mocker.Mock()
+    calls.attach_mock(mock_sync_task, "delay")
+    mock_sync_task.side_effect = [calls.first_task, calls.second_task]
 
-    mock_sync_task.assert_called_once_with(affected_website.name)
+    call_command("fix_external_resource_urls", commit=True, user=commit_user.email)
+
+    assert calls.mock_calls == [
+        mocker.call.delay(
+            first_site.name,
+            commit_user_id=commit_user.pk,
+            content_ids=[resource.pk for resource in first_site_resources],
+        ),
+        mocker.call.first_task.get(),
+        mocker.call.delay(
+            second_site.name,
+            commit_user_id=commit_user.pk,
+            content_ids=[second_site_resource.pk],
+        ),
+        mocker.call.second_task.get(),
+    ]
+
+
+@pytest.mark.parametrize(
+    "email",
+    [None, "", "unknown@example.com", "inactive@example.com"],
+    ids=["missing", "blank", "unknown", "inactive"],
+)
+def test_invalid_user_fails_before_saving(settings, mock_sync_task, tmp_path, email):
+    """Reject invalid attribution before changing content or writing the report."""
+    settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
+    UserFactory.create(email="inactive@example.com", is_active=False)
+    original_url = "http://example.com/bad\n"
+    resource = WebsiteContentFactory.create(
+        type=CONTENT_TYPE_EXTERNAL_RESOURCE, metadata={"external_url": original_url}
+    )
+    report = tmp_path / "repairs.csv"
+    user_option = {"user": email} if email is not None else {}
+
+    with pytest.raises(CommandError, match=r"--user must be.*active Studio user"):
+        call_command(
+            "fix_external_resource_urls", commit=True, out=str(report), **user_option
+        )
+
+    resource.refresh_from_db()
+    assert resource.metadata["external_url"] == original_url
+    assert not report.exists()
+    mock_sync_task.assert_not_called()
 
 
 def test_skip_sync_flag_prevents_sync(settings, mock_sync_task):
     """--skip-sync prevents the sync_unsynced_websites task from running."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     website = WebsiteFactory.create()
-    WebsiteContentFactory.create(
+    content = WebsiteContentFactory.create(
         website=website,
         type=CONTENT_TYPE_EXTERNAL_RESOURCE,
         metadata={"external_url": "http://www.jstor.org/stable/3985060\n"},
@@ -286,12 +373,15 @@ def test_skip_sync_flag_prevents_sync(settings, mock_sync_task):
 
     call_command("fix_external_resource_urls", commit=True, skip_sync=True)
 
+    content.refresh_from_db()
+    assert content.metadata["external_url"] == "http://www.jstor.org/stable/3985060"
     mock_sync_task.assert_not_called()
 
 
 def test_no_sync_when_nothing_modified(settings, mock_sync_task):
     """A committed run with no affected content does not trigger a sync."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
+    commit_user = UserFactory.create()
     website = WebsiteFactory.create()
     WebsiteContentFactory.create(
         website=website,
@@ -299,6 +389,6 @@ def test_no_sync_when_nothing_modified(settings, mock_sync_task):
         metadata={"external_url": "http://example.com/already-clean"},
     )
 
-    call_command("fix_external_resource_urls", commit=True)
+    call_command("fix_external_resource_urls", commit=True, user=commit_user.email)
 
     mock_sync_task.assert_not_called()

@@ -109,7 +109,80 @@ def test_sync_website_content(api_mock, log_mock):
 
     log_mock.debug.assert_not_called()
     api_mock.get_sync_backend.assert_called_once_with(website)
-    api_mock.get_sync_backend.return_value.sync_all_content_to_backend.assert_called_once()
+    api_mock.get_sync_backend.return_value.sync_all_content_to_backend.assert_called_once_with()
+
+
+@pytest.mark.parametrize("has_actor", [True, False])
+def test_sync_website_content_selected_content(api_mock, mocker, has_actor):
+    """Lock by site and pass through only the selected content that belongs to it."""
+    website = WebsiteFactory.create()
+    selected = WebsiteContentFactory.create(website=website)
+    deleted = WebsiteContentFactory.create(website=website)
+    deleted.delete()
+    WebsiteContentFactory.create(website=website)
+    foreign_content = WebsiteContentFactory.create()
+    user = UserFactory.create() if has_actor else None
+    redis = mocker.patch("content_sync.decorators.get_redis_connection").return_value
+    redis.lock.return_value.acquire.return_value = True
+
+    tasks.sync_website_content.delay(
+        website.name,
+        commit_user_id=user.pk if user else None,
+        content_ids=[selected.pk, deleted.pk, foreign_content.pk],
+    )
+
+    redis.lock.assert_called_once_with(
+        f"sync_website_content-id-{website.name}", timeout=10
+    )
+    api_mock.get_sync_backend.assert_called_once_with(website)
+    sync = api_mock.get_sync_backend.return_value.sync_all_content_to_backend
+    sync.assert_called_once()
+    options = sync.call_args.kwargs
+    assert set(options["query_set"].values_list("pk", flat=True)) == {
+        selected.pk,
+        deleted.pk,
+    }
+    if user:
+        assert options["commit_user"] == user
+    else:
+        assert "commit_user" not in options
+
+
+def test_sync_website_content_commit_user(api_mock):
+    """A commit user can also be supplied for a whole-site sync."""
+    website = WebsiteFactory.create()
+    user = UserFactory.create()
+
+    tasks.sync_website_content.delay(website.name, commit_user_id=user.pk)
+
+    backend = api_mock.get_sync_backend.return_value
+    backend.sync_all_content_to_backend.assert_called_once_with(commit_user=user)
+
+
+def test_sync_website_content_empty_selection(api_mock):
+    """An explicit empty list skips Git even when the site has unsynced content."""
+    pending = WebsiteContentFactory.create()
+
+    tasks.sync_website_content.delay(pending.website.name, content_ids=[])
+
+    api_mock.get_sync_backend.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_sync_website_content_invalid_commit_user(api_mock, missing):
+    """Resolve an active actor in the worker before opening the backend."""
+    content = WebsiteContentFactory.create()
+    user = UserFactory.create(is_active=False)
+    user_id = user.pk
+    if missing:
+        user.delete()
+
+    with pytest.raises(User.DoesNotExist):
+        tasks.sync_website_content(
+            content.website.name, commit_user_id=user_id, content_ids=[content.pk]
+        )
+
+    api_mock.get_sync_backend.assert_not_called()
 
 
 def test_sync_website_content_not_exists(api_mock, log_mock):
