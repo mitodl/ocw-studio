@@ -1,9 +1,19 @@
 """Tests for videos.course_tag_removal"""
 
-import pytest
+from unittest.mock import MagicMock
 
-from videos.course_tag_removal import iter_course_tag_candidates, strip_course_tags
+import pytest
+from googleapiclient.errors import HttpError
+
+from videos.conftest import MockHttpErrorResponse
+from videos.course_tag_removal import (
+    CourseTagRemovalSummary,
+    iter_course_tag_candidates,
+    remove_course_tags,
+    strip_course_tags,
+)
 from videos.utils import get_course_tag
+from videos.youtube import API_QUOTA_ERROR_MSG
 from websites.constants import RESOURCE_TYPE_VIDEO
 from websites.factories import WebsiteContentFactory, WebsiteFactory
 
@@ -62,3 +72,168 @@ def test_iter_course_tag_candidates_skips_site_without_slug():
     make_video(site, "yt_1", "Lecture")
 
     assert list(iter_course_tag_candidates()) == []
+
+
+def mock_youtube(snippets, update_errors=None):
+    """Make a YouTubeApi stand-in: list returns these snippets, update raises for some IDs"""
+    youtube = MagicMock()
+    videos = youtube.client.videos.return_value
+    videos.list.return_value.execute.return_value = {
+        "items": [
+            {"id": youtube_id, "snippet": snippet}
+            for youtube_id, snippet in snippets.items()
+        ]
+    }
+    errors = update_errors or {}
+
+    def update(part, body):
+        request = MagicMock()
+        if body["id"] in errors:
+            request.execute.side_effect = errors[body["id"]]
+        return request
+
+    videos.update.side_effect = update
+    return youtube
+
+
+def sent_tags(youtube):
+    """Return the tags each videos.update call sent, by YouTube ID"""
+    return {
+        call.kwargs["body"]["id"]: call.kwargs["body"]["snippet"]["tags"]
+        for call in youtube.client.videos.return_value.update.call_args_list
+    }
+
+
+def studio_tags(resource):
+    """Return the resource's Studio tags as saved"""
+    resource.refresh_from_db()
+    return resource.metadata["video_metadata"]["video_tags"]
+
+
+@pytest.fixture
+def site():
+    """Create a course site with a URL slug"""
+    return WebsiteFactory.create(name="a-course", url_path="courses/a-course")
+
+
+def test_remove_course_tags_youtube_then_studio(site):
+    """The slug leaves YouTube and Studio, other tags and fields stay"""
+    slug = get_course_tag(site)
+    resource = make_video(site, "yt_1", f"Lecture, {slug}")
+    youtube = mock_youtube(
+        {"yt_1": {"title": "Lecture 1", "categoryId": "27", "tags": ["Lecture", slug]}}
+    )
+
+    summary = remove_course_tags(youtube, quota_limit=6500)
+
+    update = youtube.client.videos.return_value.update
+    assert update.call_args.kwargs["part"] == "snippet"
+    assert update.call_args.kwargs["body"]["snippet"]["title"] == "Lecture 1"
+    assert sent_tags(youtube) == {"yt_1": ["Lecture"]}
+    assert studio_tags(resource) == "Lecture"
+    assert summary == CourseTagRemovalSummary(youtube_updated=1, quota_used=51)
+
+
+def test_remove_course_tags_studio_only_when_youtube_clean(site):
+    """No YouTube update is spent when only Studio has the slug"""
+    resource = make_video(site, "yt_1", f"Lecture, {get_course_tag(site)}")
+    youtube = mock_youtube({"yt_1": {"title": "Lecture 1", "tags": ["Lecture"]}})
+
+    summary = remove_course_tags(youtube, quota_limit=6500)
+
+    assert sent_tags(youtube) == {}
+    assert studio_tags(resource) == "Lecture"
+    assert summary == CourseTagRemovalSummary(studio_only=1, quota_used=1)
+
+
+def test_remove_course_tags_video_missing_on_youtube(site):
+    """Studio is cleaned when the video is gone from YouTube, so it is not listed again"""
+    resource = make_video(site, "yt_gone", f"{get_course_tag(site)}, Lecture")
+    youtube = mock_youtube({})
+
+    summary = remove_course_tags(youtube, quota_limit=6500)
+
+    assert sent_tags(youtube) == {}
+    assert studio_tags(resource) == "Lecture"
+    assert summary == CourseTagRemovalSummary(studio_only=1, quota_used=1)
+    assert list(iter_course_tag_candidates()) == []
+
+
+def test_remove_course_tags_shared_video(site):
+    """A video used by two courses loses both slugs, on YouTube and in both resources"""
+    other_site = WebsiteFactory.create(name="b-course", url_path="courses/b-course")
+    slug_a, slug_b = get_course_tag(site), get_course_tag(other_site)
+    resource_a = make_video(site, "yt_1", f"Lecture, {slug_a}")
+    resource_b = make_video(other_site, "yt_1", f"{slug_b}, Physics")
+    youtube = mock_youtube(
+        {"yt_1": {"title": "T", "tags": ["Lecture", slug_a, slug_b, "Physics"]}}
+    )
+
+    summary = remove_course_tags(youtube, quota_limit=6500)
+
+    assert sent_tags(youtube) == {"yt_1": ["Lecture", "Physics"]}
+    assert studio_tags(resource_a) == "Lecture"
+    assert studio_tags(resource_b) == "Physics"
+    assert summary.youtube_updated == 1
+
+
+def test_remove_course_tags_error_keeps_studio(site):
+    """A failed YouTube update leaves Studio as it was and the run goes on"""
+    slug = get_course_tag(site)
+    failing = make_video(site, "yt_1", f"Lecture, {slug}")
+    working = make_video(site, "yt_2", f"Lab, {slug}")
+    youtube = mock_youtube(
+        {
+            "yt_1": {"title": "T1", "tags": [slug]},
+            "yt_2": {"title": "T2", "tags": ["Lab", slug]},
+        },
+        update_errors={"yt_1": HttpError(MockHttpErrorResponse(500), b"backend")},
+    )
+
+    summary = remove_course_tags(youtube, quota_limit=6500)
+
+    assert studio_tags(failing) == f"Lecture, {slug}"
+    assert studio_tags(working) == "Lab"
+    assert summary == CourseTagRemovalSummary(
+        youtube_updated=1, errors=1, quota_used=101
+    )
+
+
+def test_remove_course_tags_quota_error_stops(site):
+    """A YouTube quota error ends the run, leaving Studio as it was"""
+    slug = get_course_tag(site)
+    first = make_video(site, "yt_1", f"Lecture, {slug}")
+    second = make_video(site, "yt_2", f"Lab, {slug}")
+    youtube = mock_youtube(
+        {"yt_1": {"tags": [slug]}, "yt_2": {"tags": [slug]}},
+        update_errors={
+            "yt_1": HttpError(
+                MockHttpErrorResponse(403), str.encode(API_QUOTA_ERROR_MSG, "utf-8")
+            )
+        },
+    )
+
+    summary = remove_course_tags(youtube, quota_limit=6500)
+
+    assert list(sent_tags(youtube)) == ["yt_1"]
+    assert studio_tags(first) == f"Lecture, {slug}"
+    assert studio_tags(second) == f"Lab, {slug}"
+    assert summary.youtube_updated == 0
+    assert summary.remaining == 2
+
+
+@pytest.mark.parametrize(
+    ("quota_limit", "updated", "remaining"), [(101, 2, 1), (50, 0, 3), (0, 0, 3)]
+)
+def test_remove_course_tags_budget(site, quota_limit, updated, remaining):
+    """The run stops before a call would pass the quota limit"""
+    slug = get_course_tag(site)
+    resources = [make_video(site, f"yt_{n}", f"Lecture, {slug}") for n in range(3)]
+    youtube = mock_youtube({f"yt_{n}": {"tags": ["Lecture", slug]} for n in range(3)})
+
+    summary = remove_course_tags(youtube, quota_limit=quota_limit)
+
+    assert summary.youtube_updated == updated
+    assert summary.remaining == remaining
+    assert summary.quota_used <= quota_limit
+    assert [studio_tags(r) for r in resources].count("Lecture") == updated
