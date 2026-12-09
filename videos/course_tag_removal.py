@@ -176,6 +176,8 @@ def _remove_from_batch(
     """Remove the slugs from a batch of videos, returning how many were handled"""
     if summary.quota_used + QUOTA_COST_VIDEO_LIST > quota_limit:
         return 0
+    # Charged before the call, since YouTube charges failed calls too
+    summary.quota_used += QUOTA_COST_VIDEO_LIST
     try:
         snippets = fetch_youtube_snippets(youtube, list(youtube_ids))
     except HttpError as exc:
@@ -185,7 +187,6 @@ def _remove_from_batch(
         log.exception("Error listing YouTube videos %s", youtube_ids)
         summary.errors += len(youtube_ids)
         return len(youtube_ids)
-    summary.quota_used += QUOTA_COST_VIDEO_LIST
 
     resources = _resources_by_youtube_id(youtube_ids)
     for handled, youtube_id in enumerate(youtube_ids):

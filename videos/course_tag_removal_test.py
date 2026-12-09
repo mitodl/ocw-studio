@@ -307,3 +307,22 @@ def test_remove_course_tags_skips_caption_sync(site, mocker):
     assert studio_tags(resource) == "Lecture"
     mock_sync.assert_not_called()
     mock_file_size.delay.assert_not_called()
+
+
+def test_remove_course_tags_charges_failed_list_calls(site):
+    """Failed videos.list calls count toward the quota, so errors cannot overspend"""
+    slug = get_course_tag(site)
+    for n in range(101):
+        make_video(site, f"yt_{n}", f"Lecture, {slug}")
+    youtube = mock_youtube({})
+    list_call = youtube.client.videos.return_value.list
+    list_call.return_value.execute.side_effect = HttpError(
+        MockHttpErrorResponse(500), b"backend"
+    )
+
+    summary = remove_course_tags(youtube, quota_limit=2)
+
+    assert list_call.call_count == 2
+    assert summary.quota_used == 2
+    assert summary.errors == 100
+    assert summary.remaining == 1
