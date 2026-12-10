@@ -463,7 +463,7 @@ def get_pdf_title(drive_file: DriveFile) -> str:
         return drive_file.name
 
 
-def _link_video_caption_transcript_resources(resource: WebsiteContent) -> None:
+def _link_video_caption_transcript_resources(resource: WebsiteContent) -> int | None:
     """
     Ensure ``video_captions_resources`` / ``video_transcript_resources`` relation
     fields are kept in sync after a gdrive resource is created or updated.
@@ -471,7 +471,8 @@ def _link_video_caption_transcript_resources(resource: WebsiteContent) -> None:
     - If *resource* is a Video, add the caption and transcript files whose
       names match it (see ``videos.caption_filenames``), keeping existing links.
     - If *resource* is a caption or transcript file, add it to the Video
-      resource its name matches.
+      resource its name matches and return that video's primary key, even if
+      the link was already present.
 
     Only ``_resources`` relation fields are written; legacy ``_file`` fields in
     stored metadata are left untouched.
@@ -481,11 +482,11 @@ def _link_video_caption_transcript_resources(resource: WebsiteContent) -> None:
     if resource_type == RESOURCE_TYPE_VIDEO:
         auto_link_video_captions_transcript(resource)
         sync_website_content_references(resource)
-        return
-    match = find_video_for_caption(resource)
-    if match:
+    elif match := find_video_for_caption(resource):
         video_resource, resource_field = match
         _link_resource_to_video(resource, video_resource, resource_field)
+        return video_resource.pk
+    return None
 
 
 def _link_resource_to_video(
@@ -509,8 +510,9 @@ def _link_resource_to_video(
 
 
 @transaction.atomic
-def create_gdrive_resource_content(drive_file: DriveFile, user_pk=None):
-    """Create a WebsiteContent resource from a Google Drive file"""
+def create_gdrive_resource_content(drive_file: DriveFile, user_pk=None) -> set[int]:
+    """Import a Drive file and return the IDs of its resource and any linked video."""
+    content_ids = set()
     try:
         resource_type = get_resource_type(drive_file)
         resource = drive_file.resource
@@ -588,7 +590,9 @@ def create_gdrive_resource_content(drive_file: DriveFile, user_pk=None):
             resource.save()
         drive_file.resource = resource
         drive_file.update_status(DriveFileStatus.COMPLETE)
-        _link_video_caption_transcript_resources(resource)
+        linked_video_id = _link_video_caption_transcript_resources(resource)
+        if linked_video_id is not None:
+            content_ids.add(linked_video_id)
     except PdfReadError:
         log.exception(
             "Could not create a resource from Google Drive file %s because it is not a valid PDF",  # noqa: E501
@@ -602,6 +606,10 @@ def create_gdrive_resource_content(drive_file: DriveFile, user_pk=None):
             f"Could not create a resource from Google Drive file {drive_file.name}"
         )
         drive_file.update_status(DriveFileStatus.FAILED)
+
+    if drive_file.resource_id is not None:
+        content_ids.add(drive_file.resource_id)
+    return content_ids
 
 
 @retry_on_failure

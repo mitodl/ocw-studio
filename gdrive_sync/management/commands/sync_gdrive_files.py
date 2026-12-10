@@ -1,10 +1,13 @@
 """Sync GDrive files with DB resources."""
 
 import logging
+from functools import partial
 from itertools import chain
 
+from django.db import transaction
+
 from content_sync.api import get_sync_backend
-from content_sync.management.utils import get_commit_user
+from content_sync.management.utils import get_commit_user, run_deferred_tasks
 from content_sync.repair import collect_repaired_content
 from gdrive_sync.api import (
     create_gdrive_resource_content,
@@ -84,9 +87,7 @@ class Command(WebsiteFilterCommand):
 
                         # Get the related drive file and update status
                         drive_file = DriveFile.objects.get(file_id=gdrive_file["id"])
-                        create_gdrive_resource_content(drive_file)
-                        if drive_file.resource_id is not None:
-                            content_ids.add(drive_file.resource_id)
+                        content_ids.update(create_gdrive_resource_content(drive_file))
 
                         # Transcode video if this is a video file
                         if drive_file.is_video():
@@ -97,15 +98,22 @@ class Command(WebsiteFilterCommand):
                             f"Error processing GDrive file {gdrive_file['name']} for {website.short_id}"  # noqa: E501
                         )
 
-            # Include related content changes in the sync
-            content_ids.update(repair.prepare_sync())
-            if content_ids:
-                content = WebsiteContent.all_objects.filter(
-                    website=website, pk__in=content_ids
-                )
-                backend = get_sync_backend(website)
-                backend.sync_all_content_to_backend(
-                    query_set=content, commit_user=commit_user
-                )
+            transaction.on_commit(
+                partial(self._sync_content, website, content_ids, repair, commit_user),
+                using=repair.connection.alias,
+            )
 
         self.stdout.write("Done")
+
+    @staticmethod
+    def _sync_content(website, content_ids, repair, commit_user):
+        worker_checksums = run_deferred_tasks(repair.tasks)
+        content_ids.update(repair.prepare_sync(worker_checksums))
+        if content_ids:
+            content = WebsiteContent.all_objects.filter(
+                website=website, pk__in=content_ids
+            )
+            backend = get_sync_backend(website)
+            backend.sync_all_content_to_backend(
+                query_set=content, commit_user=commit_user
+            )
