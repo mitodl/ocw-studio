@@ -2156,23 +2156,6 @@ def test_a_redelivered_chunk_syncs_patches_from_the_lost_attempt(
         patch_log.discard(patch_log.load(log_ids))
 
 
-def test_a_chunk_can_record_patches_after_another_delivery_reports():
-    """A callback can run while another delivery still needs to append patches."""
-    (log_id,) = patch_log.create(1)
-    tasks.finish_uuid_rename(
-        [{"chunk": 0, "patch_log_id": log_id, "errors": 1, "incomplete": False}],
-        skipped=0,
-        chunk_count=1,
-        skip_sync=False,
-    )
-
-    assert patch_log.record(log_id, 42, ["markdown_links"])
-
-    assert list(patch_log.patches(patch_log.load([log_id]))) == [
-        [42, ["markdown_links"]]
-    ]
-
-
 @pytest.mark.django_db(transaction=True)
 def test_early_callback_syncs_the_winning_delivery(
     settings, mock_s3, mock_sync, mocker
@@ -2221,7 +2204,6 @@ def test_early_callback_syncs_the_winning_delivery(
             duplicate = workers.submit(deliver)
             losing_report = {
                 "chunk": chunk.args[0],
-                "patch_log_id": chunk.kwargs["patch_log_id"],
                 "errors": 1,
                 "incomplete": False,
             }
@@ -2264,20 +2246,26 @@ def test_a_chunk_redelivered_after_its_renames_still_patches_them(mock_s3):
     assert page.markdown == f"[c](/{directory}/1-3.jpg)"
 
 
-def test_a_failing_chunk_reports_instead_of_raising(mocker, mock_s3):
-    """A raised task is acknowledged and never retried, and would stop the callback."""
-    website = WebsiteFactory.create()
-    _contested_trio(website)
+def test_a_failing_retry_reports_the_changes_it_already_committed(mocker, mock_s3):
+    """A retry can fail before rediscovering the site that still needs Git sync."""
+    website = _website_with_rename()
     (chunk,), _ = plan_job([str(website.uuid)], chunk_size=500)
     mocker.patch.object(
-        command_module, "_execute_renames", side_effect=RuntimeError("boom")
+        command_module, "_patch_rows", side_effect=RuntimeError("patch failed")
+    )
+    previous = run_chunk(7, *chunk)
+    assert previous["incomplete"]
+    mocker.patch.object(
+        command_module, "_execute_renames", side_effect=RuntimeError("rename failed")
     )
 
-    summary = run_chunk(7, *chunk)
+    summary = run_chunk(7, *chunk, previous_summary=previous)
 
     assert summary["chunk"] == 7
     assert summary["errors"] == 1
     assert summary["incomplete"] is True
+    assert summary["renamed_pks"] == [website.websitecontent_set.get().pk]
+    assert summary["websites"] == [website.name]
 
 
 def test_finish_job_adds_up_the_chunks():

@@ -75,7 +75,7 @@ def _append(log_id, value):
 
 
 def load(log_ids):
-    """Read the logs for reported chunks, skipping missing logs."""
+    """Read the requested logs, skipping any already discarded."""
     if not log_ids:
         return {}
     with connection.cursor() as cursor:

@@ -213,14 +213,7 @@ def finish_uuid_rename(  # noqa: PLR0913
     patch_log_ids=None,
 ):
     """Log the job's final summary, then start syncing the renamed websites."""
-    logs = patch_log.load(
-        patch_log_ids
-        or {
-            summary["patch_log_id"]
-            for summary in summaries
-            if summary.get("patch_log_id")
-        }
-    )
+    logs = patch_log.load(patch_log_ids)
     if patch_log_ids:
         if len(logs) != len(patch_log_ids):
             # Logs are unlinked only after handing the whole job to Git sync.
@@ -257,14 +250,5 @@ def finish_uuid_rename(  # noqa: PLR0913
             [(name, content_ids_by_site[name]) for name in websites],
             commit_user_id=commit_user_id,
         )
-    # Older jobs supplied only chord reports and may still have a writer.
-    unfinished_logs = {
-        summary.get("patch_log_id")
-        for summary in summaries
-        if not patch_log_ids
-        and (summary.get("errors") != 0 or summary.get("incomplete"))
-    }
-    patch_log.discard(
-        {log_id: data for log_id, data in logs.items() if log_id not in unfinished_logs}
-    )
+    patch_log.discard(logs)
     return websites

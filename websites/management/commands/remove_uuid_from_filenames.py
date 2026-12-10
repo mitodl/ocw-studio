@@ -1047,9 +1047,7 @@ def run_chunk(  # noqa: PLR0913
     log.info("Rename chunk %s starting: %d renames", chunk_id, len(assignments))
     summary = dict.fromkeys(_CHUNK_COUNTS, 0)
     summary.update({key: [] for key in _CHUNK_ROWS})
-    summary.update(
-        chunk=chunk_id, patch_log_id=patch_log_id, websites=[], incomplete=False
-    )
+    summary.update(chunk=chunk_id, websites=[], incomplete=False)
     try:
         renames = [RenameTask(**assignment) for assignment in assignments]
         s3 = get_boto3_client("s3")
@@ -1103,8 +1101,8 @@ def run_chunk(  # noqa: PLR0913
         summary["errors"] += 1
         summary["incomplete"] = True
     if previous_summary:
-        # A retry won't report a patch that already landed on an earlier attempt.
-        for key in _CHUNK_ROWS:
+        # A retry can fail before rediscovering the sites or rows already changed.
+        for key in (*_CHUNK_ROWS, "websites"):
             summary[key] = sorted(
                 set(summary[key]).union(previous_summary.get(key, ()))
             )
@@ -1122,9 +1120,8 @@ def finish_job(summaries, skipped, chunk_count, *, recorded_patches=()):
     """
     Add up chunk summaries, log the job's line, return (websites, line, content_ids).
 
-    A chunk delivered twice reports twice and is counted once. With Redis
-    that extra report can also run the callback before the last chunk
-    reports, so chunks that have not reported are logged.
+    Runs without Git sync use Celery's chord reports directly. Count each
+    chunk once and log any chunks missing from an early callback.
 
     Include patches that committed before a worker was lost, even when the
     redelivered chunk did not change those rows again.
