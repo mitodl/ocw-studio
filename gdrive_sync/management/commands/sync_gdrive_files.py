@@ -1,8 +1,11 @@
 """Sync GDrive files with DB resources."""
 
 import logging
+from itertools import chain
 
 from content_sync.api import get_sync_backend
+from content_sync.management.utils import get_commit_user
+from content_sync.repair import collect_repaired_content
 from gdrive_sync.api import (
     create_gdrive_resource_content,
     process_file_result,
@@ -11,7 +14,7 @@ from gdrive_sync.api import (
 from gdrive_sync.models import DriveFile
 from gdrive_sync.tasks import _get_gdrive_files, process_drive_file
 from main.management.commands.filter import WebsiteFilterCommand
-from websites.models import Website
+from websites.models import Website, WebsiteContent
 
 log = logging.getLogger(__name__)
 
@@ -22,15 +25,22 @@ class Command(WebsiteFilterCommand):
 
     Usage Examples
 
-    ./manage.py sync_gdrive_files --filter course-id
-    ./manage.py sync_gdrive_files --filter course-id --filename filename1
+    ./manage.py sync_gdrive_files --filter course-id --user someone@example.com
+    ./manage.py sync_gdrive_files --filter course-id --user someone@example.com \\
+        --filename filename1
     """
 
     help = __doc__
 
     def add_arguments(self, parser):
+        """Add the operator identity and filename filter."""
         super().add_arguments(parser, is_filter_required=True)
 
+        parser.add_argument(
+            "--user",
+            required=True,
+            help="Email address of the active Studio user performing this sync",
+        )
         parser.add_argument(
             "--filename",
             dest="filename",
@@ -39,7 +49,9 @@ class Command(WebsiteFilterCommand):
         )
 
     def handle(self, *args, **options):
+        """Reprocess selected Drive files and sync their content to Git."""
         super().handle(*args, **options)
+        commit_user = get_commit_user(options["user"])
 
         filenames = options["filename"]
 
@@ -52,9 +64,10 @@ class Command(WebsiteFilterCommand):
 
         for website in website_queryset:
             gdrive_subfolder_files, _ = _get_gdrive_files(website)
+            content_ids = set()
 
-            for gdrive_files in gdrive_subfolder_files.values():
-                for gdrive_file in gdrive_files:
+            with collect_repaired_content() as repair:
+                for gdrive_file in chain.from_iterable(gdrive_subfolder_files.values()):
                     if filenames and gdrive_file["name"] not in filenames:
                         continue
 
@@ -72,6 +85,8 @@ class Command(WebsiteFilterCommand):
                         # Get the related drive file and update status
                         drive_file = DriveFile.objects.get(file_id=gdrive_file["id"])
                         create_gdrive_resource_content(drive_file)
+                        if drive_file.resource_id is not None:
+                            content_ids.add(drive_file.resource_id)
 
                         # Transcode video if this is a video file
                         if drive_file.is_video():
@@ -82,7 +97,15 @@ class Command(WebsiteFilterCommand):
                             f"Error processing GDrive file {gdrive_file['name']} for {website.short_id}"  # noqa: E501
                         )
 
-            backend = get_sync_backend(website)
-            backend.sync_all_content_to_backend()
+            # Include related content changes in the sync
+            content_ids.update(repair.prepare_sync())
+            if content_ids:
+                content = WebsiteContent.all_objects.filter(
+                    website=website, pk__in=content_ids
+                )
+                backend = get_sync_backend(website)
+                backend.sync_all_content_to_backend(
+                    query_set=content, commit_user=commit_user
+                )
 
         self.stdout.write("Done")
