@@ -910,8 +910,8 @@ DEFAULT_CHUNK_SIZE = 500
 
 # Counts every chunk summary carries, added up by finish_job.
 _CHUNK_COUNTS = ("renamed", "suffixed", "errors")
-# Ids of the rows each chunk patched, by location. A row can be patched by
-# several chunks, so finish_job counts their union.
+# Each chunk reports IDs for renamed files, rows with patched references, and
+# videos marked for resync. finish_job counts each ID once per category across chunks.
 _CONTENT_ROWS = (
     "renamed_pks",
     "content_metadata",
