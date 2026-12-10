@@ -162,19 +162,24 @@ def eager_retries(monkeypatch):
 
 
 @pytest.mark.usefixtures("eager_retries")
-def test_an_incomplete_chunk_is_run_again(mocker):
-    """A reference left unpatched is only fixed by running the chunk again."""
+def test_database_retries_leave_the_chunk_its_patch_retries(mocker):
+    """Connection retries before patching must leave the reference repair budget intact."""
     incomplete = {"incomplete": True, "markdown_links": [11]}
     run_chunk = mocker.patch(
         "websites.tasks.uuid_renames.run_chunk",
         side_effect=[incomplete, {"incomplete": False}],
     )
+    (log_id,) = tasks.patch_log.create(1)
 
-    result = tasks.rename_uuid_files_chunk.delay(0, [], [], [], patch_log_id=7)
+    result = tasks.rename_uuid_files_chunk.apply(
+        args=(0, [], [], []),
+        kwargs={"patch_log_id": log_id},
+        retries=tasks.CHUNK_MAX_RETRIES,
+    )
 
     assert run_chunk.call_args_list == [
-        mocker.call(0, [], [], [], previous_summary=None, patch_log_id=7),
-        mocker.call(0, [], [], [], previous_summary=incomplete, patch_log_id=7),
+        mocker.call(0, [], [], [], previous_summary=None, patch_log_id=log_id),
+        mocker.call(0, [], [], [], previous_summary=incomplete, patch_log_id=log_id),
     ]
     assert result.get() == {"incomplete": False}
 
@@ -228,11 +233,7 @@ def test_chunk_retries_wait_longer_each_time(mocker):
     task = tasks.rename_uuid_files_chunk
     retry = mocker.patch.object(task, "retry", side_effect=Retry())
 
-    for retries, countdown in ((0, 60), (1, 120), (2, 240)):
-        task.push_request(retries=retries)
-        try:
-            with pytest.raises(Retry):
-                task.run(0, [], [], [])
-        finally:
-            task.pop_request()
+    for patch_retries, countdown in enumerate((60, 120, 240)):
+        with pytest.raises(Retry):
+            task.run(0, [], [], [], patch_retries=patch_retries)
         assert retry.call_args.kwargs["countdown"] == countdown

@@ -1,6 +1,7 @@
-"""PostgreSQL large-object logs for UUID rename patches."""  # noqa: INP001
+"""UUID rename logs contain JSON lines of [content ID, parts], then a final summary."""  # noqa: INP001
 
 import json
+from contextlib import contextmanager
 from os import SEEK_END
 
 from django.db import connection, transaction
@@ -24,9 +25,39 @@ def _lock(cursor, log_id):
     )
 
 
+@contextmanager
+def chunk_lock(log_id):
+    """Serialize deliveries without holding a database transaction across S3 calls."""
+    if log_id is None:
+        yield
+        return
+    params = [_LOCK_NAMESPACE, log_id]
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_lock(%s, %s::oid::integer)", params)
+        try:
+            yield
+        finally:
+            cursor.execute("SELECT pg_advisory_unlock(%s, %s::oid::integer)", params)
+
+
 def record(log_id, content_id, parts):
     """Append a patch transactionally, returning False if the log was consumed."""
-    entry = json.dumps((content_id, parts)).encode() + b"\n"
+    return _append(log_id, (content_id, parts))
+
+
+def complete(log_id, summary):
+    """Seal the log with the terminal summary while holding the chunk lock."""
+    _append(log_id, summary)
+
+
+def completed_summary(data):
+    """Return the terminal summary, or None while the chunk can still write."""
+    last = data.rstrip(b"\n").rpartition(b"\n")[2]
+    return json.loads(last) if last.startswith(b"{") else None
+
+
+def _append(log_id, value):
+    entry = json.dumps(value).encode() + b"\n"
     with transaction.atomic(savepoint=False), connection.cursor() as cursor:
         _lock(cursor, log_id)
         cursor.execute(
@@ -60,7 +91,8 @@ def patches(logs):
     """Yield each saved content ID and the parts it changed."""
     for data in logs.values():
         for entry in data.splitlines():
-            yield json.loads(entry)
+            if entry.startswith(b"["):
+                yield json.loads(entry)
 
 
 def discard(logs):

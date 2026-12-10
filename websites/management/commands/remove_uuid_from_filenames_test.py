@@ -3,12 +3,16 @@
 import csv
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
+from threading import Event
 from uuid import uuid4
 
 import pytest
+from celery import states
+from celery.exceptions import Retry
 from django.core.management import CommandError, call_command
-from django.db import DatabaseError, connection
+from django.db import DatabaseError, OperationalError, connection
 from django.test.utils import CaptureQueriesContext
 
 from content_sync.backends.github import GithubBackend
@@ -2123,11 +2127,18 @@ def test_a_redelivered_chunk_syncs_patches_from_the_lost_attempt(
     log_ids = [chunk.kwargs["patch_log_id"], other_log_id]
 
     try:
-        chunk.apply(task_id=task_id).get()
+        # The database connection dropped after the patches committed.
+        failed_write = mocker.patch.object(
+            patch_log, "complete", side_effect=OperationalError
+        )
+        with pytest.raises(Retry):
+            chunk.apply(task_id=task_id, throw=True)
+        mocker.stop(failed_write)
         connection.close()
         redelivered = chunk.apply(task_id=task_id).get()
 
         assert redelivered["markdown_links"] == []
+        assert chunk.apply(task_id=task_id).get() == redelivered
         finish.apply(args=([redelivered],)).get()
 
         mock_sync.assert_called_once_with(
@@ -2137,10 +2148,9 @@ def test_a_redelivered_chunk_syncs_patches_from_the_lost_attempt(
 
         # A late delivery must leave edits made after the chunk completed alone.
         WebsiteContent.objects.filter(pk=page.pk).update(markdown=original_markdown)
-        late_delivery = chunk.apply(task_id=task_id).get()
+        late_delivery = chunk.apply(task_id=task_id)
         page.refresh_from_db()
-        assert late_delivery["errors"] == 0
-        assert late_delivery["markdown_links"] == []
+        assert late_delivery.state == states.IGNORED
         assert page.markdown == original_markdown
     finally:
         patch_log.discard(patch_log.load(log_ids))
@@ -2161,6 +2171,77 @@ def test_a_chunk_can_record_patches_after_another_delivery_reports():
     assert list(patch_log.patches(patch_log.load([log_id]))) == [
         [42, ["markdown_links"]]
     ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_early_callback_syncs_the_winning_delivery(
+    settings, mock_s3, mock_sync, mocker
+):
+    """An early callback and duplicate delivery still hand off every changed row once."""
+    settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
+    website = _website_with_rename()
+    resource = website.websitecontent_set.get()
+    page = WebsiteContentFactory.create(
+        website=website, markdown=f"[doc](/{resource.file})"
+    )
+    other_file = WebsiteContentFactory.create(
+        website=website, file=f"sites/{website.name}/{UUID_PREFIX}_notes.pdf"
+    )
+    WebsiteContentFactory.create(website=website)  # Unrelated pending edit.
+    operator = UserFactory.create()
+    chord = mocker.patch("websites.tasks.celery.chord")
+    tasks.rename_uuid_files(
+        [str(website.uuid)], 1, skip_sync=False, commit_user_id=operator.pk
+    )
+    ((chunk, finished),) = chord.call_args.args
+    (finish,) = chord.return_value.call_args.args
+    report = finished.apply().get()
+    patching, resume = Event(), Event()
+    patch_rows = command_module._patch_rows  # noqa: SLF001
+    task_id = str(uuid4())
+
+    def pause_before_patching(*args, **kwargs):
+        patching.set()
+        assert resume.wait(10)
+        return patch_rows(*args, **kwargs)
+
+    def deliver():
+        try:
+            return chunk.apply(task_id=task_id).get()
+        finally:
+            connection.close()
+
+    patch = mocker.patch.object(
+        command_module, "_patch_rows", side_effect=pause_before_patching
+    )
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        winner = workers.submit(deliver)
+        try:
+            assert patching.wait(10)
+            duplicate = workers.submit(deliver)
+            losing_report = {
+                "chunk": chunk.args[0],
+                "patch_log_id": chunk.kwargs["patch_log_id"],
+                "errors": 1,
+                "incomplete": False,
+            }
+            for early_report in (report, losing_report):
+                with pytest.raises(Retry) as retry:
+                    finish.apply(args=([report, early_report],), throw=True)
+            mock_sync.assert_not_called()
+        finally:
+            resume.set()
+        assert duplicate.result() == winner.result()
+    patch.assert_called_once()
+    retry.value.sig.apply().get()
+
+    page.refresh_from_db()
+    assert page.markdown == f"[doc](/sites/{website.name}/doc.pdf)"
+    mock_sync.assert_called_once_with(
+        website.name,
+        commit_user_id=operator.pk,
+        content_ids=[resource.pk, page.pk, other_file.pk],
+    )
 
 
 def test_a_chunk_redelivered_after_its_renames_still_patches_them(mock_s3):
