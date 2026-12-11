@@ -60,13 +60,13 @@ class TestSettings(TestCase):
         return vars(sys.modules["main.settings"])
 
     def test_remove_youtube_course_tags_beat_entry(self):
-        """Beat removes course tags daily at 09:00 UTC, only on production"""
+        """Beat removes course tags daily at 06:00 UTC, only on production"""
         settings_vars = self.patch_settings(
             {**REQUIRED_SETTINGS, "OCW_STUDIO_ENVIRONMENT": "production"}
         )
         entry = settings_vars["CELERY_BEAT_SCHEDULE"]["remove-youtube-course-tags"]
         assert entry["task"] == "videos.tasks.remove_youtube_course_tags"
-        assert entry["schedule"] == crontab(minute=0, hour=9)
+        assert entry["schedule"] == crontab(minute=0, hour=6)
         assert entry["kwargs"] == {"quota_limit": 6500}
 
         for values in (

@@ -795,12 +795,13 @@ CELERY_BEAT_SCHEDULE = {
 
 if YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT > 0 and ENVIRONMENT in PRODUCTION_NAMES:
     # Production only: RC's database holds production YouTube IDs.
-    # A fixed time of day, just after YouTube's midnight Pacific quota reset.
+    # A fixed time of day, shortly before YouTube's midnight Pacific quota reset,
+    # so the run uses what the day left instead of starving uploads and publishes.
     # Beat's schedule file lives in the pod, so a 24 hour interval would start
     # over whenever the pod restarts.
     CELERY_BEAT_SCHEDULE["remove-youtube-course-tags"] = {
         "task": "videos.tasks.remove_youtube_course_tags",
-        "schedule": crontab(minute=0, hour=9),
+        "schedule": crontab(minute=0, hour=6),
         "kwargs": {"quota_limit": YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT},
     }
 
