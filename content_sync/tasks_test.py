@@ -8,7 +8,7 @@ import factory
 import pytest
 import pytz
 from celery.exceptions import Retry
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db.models.signals import post_save
 from factory.django import mute_signals
 from github.GithubException import RateLimitExceededException
@@ -26,6 +26,7 @@ from content_sync.pipelines.base import (
     BaseThemeAssetsPipeline,
     BaseUnpublishedSiteRemovalPipeline,
 )
+from main import features
 from main.s3_utils import get_boto3_resource
 from users.factories import UserFactory
 from users.models import User
@@ -1334,12 +1335,15 @@ def test_rerun_unpublished_removal_republished_site(unpublish_api_mock):
     unpublish_api_mock.get_unpublished_removal_pipeline.assert_not_called()
 
 
-def test_update_websites_in_root_website(api_mock):
-    """
-    The update_websites_in_root_website task should update or create WebsiteContent objects of type website, tied to the root website
-
-    It should not touch websites that have not been published or have been unpublished
-    """
+def test_update_websites_in_root_website(mocker, settings):
+    """Rebuild listings and attribute the Git commit to the active Studio user."""
+    settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
+    settings.FEATURES = {**settings.FEATURES, features.GIT_ANONYMOUS_COMMITS: False}
+    mocker.patch("content_sync.apis.github.get_token")
+    github = mocker.patch("content_sync.apis.github.Github").return_value
+    org = github.get_organization.return_value
+    repo = org.get_repo.return_value
+    commit_user = UserFactory.create()
     root_website = WebsiteFactory.create(name="ocw-www")
     WebsiteFactory.create_batch(2, draft_publish_date=None, publish_date=None)
     published_sites = WebsiteFactory.create_batch(
@@ -1357,20 +1361,59 @@ def test_update_websites_in_root_website(api_mock):
         unrelated_content.append(
             WebsiteContentFactory.create(website=site, type="page")
         )
-    tasks.update_websites_in_root_website()
+    call_command("update_websites_in_root_website", user=commit_user.email)
+
     website_content = WebsiteContent.objects.filter(
         website=root_website, type="website"
     )
     assert website_content.count() == 4
+    assert all(listing.content_sync_state.is_synced for listing in website_content)
     assert WebsiteContent.objects.filter(
         id__in=[content.id for content in unrelated_content]
     ).count() == len(unrelated_content)
-    api_mock.get_sync_backend.assert_called_once_with(website=root_website)
-    mock_backend = api_mock.get_sync_backend.return_value
-    upserted_content = mock_backend.sync_all_content_to_backend.call_args[1][
-        "query_set"
-    ]
-    assert set(website_content).difference(set(upserted_content)) == set()
+    org.get_repo.assert_called_once_with(root_website.short_id)
+    repo.create_git_commit.assert_called_once()
+    commit = repo.create_git_commit.call_args.kwargs
+    for field in ("author", "committer"):
+        assert commit[field]._identity == {  # noqa: SLF001
+            "name": commit_user.name,
+            "email": commit_user.email,
+        }
+
+
+@pytest.mark.parametrize("user", [None, "unknown@example.com", "inactive@example.com"])
+def test_update_websites_in_root_website_rejects_invalid_user(api_mock, mocker, user):
+    """Reject missing, unknown, and inactive users before queuing the rebuild."""
+    UserFactory.create(email="inactive@example.com", is_active=False)
+    delay = mocker.patch.object(tasks.update_websites_in_root_website, "delay")
+
+    with pytest.raises(CommandError, match="existing active Studio user"):
+        call_command("update_websites_in_root_website", user=user)
+
+    delay.assert_not_called()
+
+
+def test_update_websites_in_root_website_without_backend(settings):
+    """Allow a rebuild without an active Studio user when Git sync is disabled."""
+    settings.CONTENT_SYNC_BACKEND = None
+
+    call_command("update_websites_in_root_website")
+
+
+def test_update_websites_in_root_website_rechecks_user_in_worker(api_mock, settings):
+    """Reject a Studio user deactivated before the worker updates listings."""
+    commit_user = UserFactory.create(is_active=False)
+    listing = WebsiteContentFactory.create(
+        website=WebsiteFactory.create(name=settings.ROOT_WEBSITE_NAME),
+        type="website",
+        dirpath=WEBSITE_LISTING_DIRPATH,
+    )
+
+    with pytest.raises(User.DoesNotExist):
+        tasks.update_websites_in_root_website(commit_user_id=commit_user.pk)
+
+    assert WebsiteContent.objects.filter(pk=listing.pk).exists()
+    api_mock.get_sync_backend.assert_not_called()
 
 
 def test_update_websites_in_root_website_removes_only_stale_listings(

@@ -633,12 +633,17 @@ def check_incomplete_publish_build_statuses():  # noqa: C901
 
 
 @app.task(acks_late=True)
-def update_websites_in_root_website():
+def update_websites_in_root_website(*, commit_user_id: int | None = None):
     """
     Get all websites published to draft / live at least once, and for each one create or update
     a WebsiteContent object of type website in the website denoted by settings.ROOT_WEBSITE_NAME
     """  # noqa: E501
     if settings.CONTENT_SYNC_BACKEND:
+        commit_user = (
+            User.objects.get(pk=commit_user_id, is_active=True)
+            if commit_user_id is not None
+            else None
+        )
         root_website = Website.objects.get(name=settings.ROOT_WEBSITE_NAME)
         # Get all sites, minus any sites that have never been successfully published
         # and have downloading disabled
@@ -707,7 +712,8 @@ def update_websites_in_root_website():
         backend.sync_all_content_to_backend(
             query_set=WebsiteContent.all_objects.filter(
                 website=root_website, type=CONTENT_TYPE_WEBSITE
-            )
+            ),
+            commit_user=commit_user,
         )
 
 
@@ -753,7 +759,9 @@ def update_website_in_root_website(website, version):
 
 
 @app.task(acks_late=True)
-def remove_website_in_root_website(website, version="draft"):
+def remove_website_in_root_website(
+    website, version="draft", *, commit_user: User | None = None
+):
     """
     Delete a WebsiteContent object of type website in the root website and
     trigger rebuild.
@@ -762,6 +770,7 @@ def remove_website_in_root_website(website, version="draft"):
         website (Website): The Website to remove from the root website
         version (str): The pipeline version to rebuild (draft or live),
             defaults to draft
+        commit_user (User | None): Active Studio user credited for the removal
 
     Returns:
         bool: True if a listing was removed, False if there was none to remove
@@ -779,9 +788,16 @@ def remove_website_in_root_website(website, version="draft"):
         if website_content is None:
             log.info("No root website listing to remove for %s", website.name)
             return False
+        listing_pk = website_content.pk
         website_content.delete()
         backend = api.get_sync_backend(website=root_website)
-        backend.sync_all_content_to_backend()
+        if commit_user is None:
+            backend.sync_all_content_to_backend()
+        else:
+            backend.sync_all_content_to_backend(
+                query_set=WebsiteContent.all_objects.filter(pk=listing_pk),
+                commit_user=commit_user,
+            )
 
         # Trigger root website pipeline to rebuild with updated content
         if settings.CONTENT_SYNC_PIPELINE_BACKEND:
