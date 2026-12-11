@@ -20,6 +20,7 @@ from gdrive_sync.api import (
     process_file_result,
     transcode_gdrive_video,
 )
+from gdrive_sync.constants import DriveFileStatus
 from gdrive_sync.models import DriveFile
 from gdrive_sync.tasks import _get_gdrive_files, process_drive_file
 from main.management.commands.filter import WebsiteFilterCommand
@@ -33,27 +34,39 @@ def _pending_video_key(video_id):
     return f"pending_gdrive_video_{video_id}"
 
 
-@transaction.atomic
 def _import_resource(drive_file):
-    """Save the new video links and their pending Git writes together."""
-    match = create_gdrive_resource_content(drive_file)
-    if match and match[0] == drive_file.resource_id:
-        video_id, fields = match
-        states = (
-            ContentSyncState.objects.select_for_update(of=("self",))
-            .filter(
-                content__website_id=drive_file.website_id,
-                content__text_id__in=fields,
-                synced_checksum__isnull=True,
+    """Save the resource and its track markers together, or record the failure."""
+    updated_before_import = drive_file.updated_on
+    with transaction.atomic():
+        match = create_gdrive_resource_content(drive_file)
+        if match and match[0] == drive_file.resource_id:
+            video_id, fields = match
+            states = (
+                ContentSyncState.objects.select_for_update(of=("self",))
+                .filter(
+                    content__website_id=drive_file.website_id,
+                    content__text_id__in=fields,
+                    synced_checksum__isnull=True,
+                )
+                .exclude(data__has_key=GIT_DATA_FILEPATH)
+                .order_by("pk")
             )
-            .exclude(data__has_key=GIT_DATA_FILEPATH)
-            .order_by("pk")
-        )
-        # A successful Git write replaces the track's markers with its filepath.
-        for state in states:
-            state.data = {**(state.data or {}), _pending_video_key(video_id): True}
-            state.save(update_fields=["data"])
-    return match
+            # A successful Git write replaces the track's markers with its filepath.
+            for state in states:
+                state.data = {**(state.data or {}), _pending_video_key(video_id): True}
+                state.save(update_fields=["data"])
+        if drive_file.status == DriveFileStatus.COMPLETE:
+            return match
+        # The importer reports errors without raising. Discard its queued Git writes.
+        transaction.set_rollback(True)
+
+    # Keep the error unless another import updated this file in the meantime.
+    DriveFile.objects.filter(pk=drive_file.pk, updated_on=updated_before_import).update(
+        status=drive_file.status,
+        sync_error=drive_file.sync_error,
+        updated_on=drive_file.updated_on,
+    )
+    return None
 
 
 def _missing_video_link(video, resource, field, published):
@@ -75,11 +88,13 @@ def _missing_video_link(video, resource, field, published):
     )
 
 
-def _video_needs_retry(backend, video, fields_by_resource):
-    """Retry the video only if Git is missing a selected caption or transcript."""
+def _linked_video_needs_sync(backend, video, fields_by_resource, *, queued_by_repair):
+    """Check whether the selected tracks require syncing pending video changes."""
     state = getattr(video, "content_sync_state", None)
     if state is None or state.is_synced:
         return False
+    if queued_by_repair:
+        return True
     # The video itself may have an unrelated pending rename.
     path = (state.data or {}).get(GIT_DATA_FILEPATH) or get_destination_filepath(
         video, backend.site_config
@@ -118,7 +133,6 @@ class Command(WebsiteFilterCommand):
     help = __doc__
 
     def add_arguments(self, parser):
-        """Add the operator identity and filename filter."""
         super().add_arguments(parser, is_filter_required=True)
 
         parser.add_argument(
@@ -166,13 +180,16 @@ class Command(WebsiteFilterCommand):
                         process_file_result(gdrive_file, website)
 
                         # Upload to S3 and transcoding operations if video
-                        process_drive_file.apply((gdrive_file["id"],))
+                        upload = process_drive_file.apply((gdrive_file["id"],))
+                        if not upload.successful() or upload.result is None:
+                            continue
 
                         # Get the related drive file and update status
                         drive_file = DriveFile.objects.get(file_id=gdrive_file["id"])
                         match = _import_resource(drive_file)
-                        if drive_file.resource_id is not None:
-                            content_ids.add(drive_file.resource_id)
+                        if drive_file.status != DriveFileStatus.COMPLETE:
+                            continue
+                        content_ids.add(drive_file.resource_id)
                         if match:
                             video_id, fields = match
                             video_links[video_id].update(fields)
@@ -211,17 +228,19 @@ class Command(WebsiteFilterCommand):
             "content_sync_state"
         )
         for video in videos:
-            links = video_links[video.pk]
-            if video.pk in selected_ids:
-                tracks = video.referenced_by.filter(
-                    website=website,
-                    content_sync_state__data__has_key=_pending_video_key(video.pk),
-                    content_sync_state__synced_checksum__isnull=True,
-                ).exclude(content_sync_state__data__has_key=GIT_DATA_FILEPATH)
-                content_ids.update(tracks.values_list("pk", flat=True))
-            elif video.pk not in content_ids and _video_needs_retry(
-                backend, video, links
+            if video.pk not in selected_ids and not _linked_video_needs_sync(
+                backend,
+                video,
+                video_links[video.pk],
+                queued_by_repair=video.pk in content_ids,
             ):
-                content_ids.add(video.pk)
+                continue
+            content_ids.add(video.pk)
+            tracks = video.referenced_by.filter(
+                website=website,
+                content_sync_state__data__has_key=_pending_video_key(video.pk),
+                content_sync_state__synced_checksum__isnull=True,
+            ).exclude(content_sync_state__data__has_key=GIT_DATA_FILEPATH)
+            content_ids.update(tracks.values_list("pk", flat=True))
         content = WebsiteContent.all_objects.filter(website=website, pk__in=content_ids)
         backend.sync_all_content_to_backend(query_set=content, commit_user=commit_user)

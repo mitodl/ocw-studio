@@ -1,14 +1,19 @@
 """Tests for the sync_gdrive_files management command."""
 
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
+from threading import Event
+from time import monotonic, sleep
 
 import pytest
 from django.core.management import CommandError, call_command
+from django.db import connection
 from django.test import TestCase
 
 from content_sync.api import get_sync_backend
 from content_sync.backends.github import GithubBackend
-from gdrive_sync.constants import DRIVE_FOLDER_VIDEOS_FINAL
+from gdrive_sync.api import create_gdrive_resource_content
+from gdrive_sync.constants import DRIVE_FOLDER_VIDEOS_FINAL, DriveFileStatus
 from gdrive_sync.factories import DriveFileFactory
 from gdrive_sync.management.commands import sync_gdrive_files
 from users.factories import UserFactory
@@ -52,7 +57,6 @@ def _track(website, name):
 
 @pytest.fixture
 def drive_listing(mocker):
-    """Mock the Drive file listing."""
     return mocker.patch.object(sync_gdrive_files, "_get_gdrive_files")
 
 
@@ -210,6 +214,58 @@ def test_attributes_sync_of_selected_files_and_linked_video(
     }
 
 
+@pytest.mark.parametrize(
+    "file_info",
+    [("notes.pdf", "application/pdf"), ("lecture_captions.vtt", "text/vtt")],
+)
+def test_failed_import_leaves_edit_pending(
+    imported_video, list_drive_file, git_commit, mocker, file_info
+):
+    """An import failure before or after saving the resource leaves its draft pending."""
+    website = imported_video.website
+    name, mime_type = file_info
+    resource = _track(website, name)
+    selected = list_drive_file(website, name, mime_type, resource=resource)
+    _sync_to_git(resource)
+    resource.title = "Pending title"
+    resource.updated_by = UserFactory.create()
+    resource.save(update_fields=["title", "updated_by"])
+    if mime_type == "application/pdf":
+        reader = mocker.patch("gdrive_sync.api.GDriveStreamReader")
+        reader.return_value.read.return_value = b"invalid PDF"
+    else:
+        mocker.patch(
+            "gdrive_sync.api.sync_website_content_references",
+            side_effect=ValueError("Invalid link"),
+        )
+    git_commit.reset_mock()
+
+    _sync_selected(selected)
+
+    selected.refresh_from_db()
+    assert selected.status == DriveFileStatus.FAILED
+    assert selected.sync_error
+    assert selected.resource.metadata == resource.metadata
+    git_commit.assert_not_called()
+    assert not selected.resource.content_sync_state.is_synced
+
+
+@pytest.mark.parametrize(
+    ("success", "result"), [(False, OSError("Upload failed")), (True, None)]
+)
+def test_failed_upload_skips_import(list_drive_file, mocker, success, result):
+    """An upload must return the Drive file ID before the command imports it."""
+    selected = list_drive_file(WebsiteFactory.create(), "notes.txt", "text/plain")
+    upload = sync_gdrive_files.process_drive_file.apply.return_value
+    upload.successful.return_value = success
+    upload.result = result
+    import_resource = mocker.patch.object(sync_gdrive_files, "_import_resource")
+
+    _sync_selected(selected)
+
+    import_resource.assert_not_called()
+
+
 def test_commits_deferred_video_file_size(list_drive_file, git_commit, mocker):
     """Attaching a caption commits the size fetched from the video's archive."""
     website = WebsiteFactory.create()
@@ -360,6 +416,112 @@ def test_video_sync_includes_only_newly_linked_tracks(
     git_commit.assert_called_once()
     existing.refresh_from_db()
     assert existing.content_sync_state.synced_checksum is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_video_import_overlaps_background_caption_import(
+    imported_video, git_commit, mocker
+):
+    """Both imports finish when the caption starts just before the video marks it."""
+    video = imported_video.resource
+    track = _track(video.website, "lecture_captions.vtt")
+    caption = DriveFileFactory.create(
+        website=video.website,
+        name="lecture_captions.vtt",
+        mime_type="text/vtt",
+        s3_key=track.file.name,
+        resource=track,
+        size=track.metadata.get("file_size"),
+    )
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_backend_pid()")
+        caption_pid = cursor.fetchone()[0]
+    video_linked = Event()
+
+    def wait_for_caption(drive_file):
+        match = create_gdrive_resource_content(drive_file)
+        video_linked.set()
+        # Resume the video only when PostgreSQL sees the caption waiting for it.
+        deadline = monotonic() + 10
+        with connection.cursor() as cursor:
+            while monotonic() < deadline:
+                cursor.execute(
+                    "SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [caption_pid]
+                )
+                if cursor.fetchone()[0]:
+                    return match
+                sleep(0.01)
+        pytest.fail("The caption import never reached the video transaction")
+
+    def sync_video():
+        try:
+            _sync_selected(imported_video)
+        finally:
+            connection.close()
+
+    mocker.patch.object(
+        sync_gdrive_files,
+        "create_gdrive_resource_content",
+        side_effect=wait_for_caption,
+    )
+    git_commit.reset_mock()
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        result = workers.submit(sync_video)
+        assert video_linked.wait(10)
+        match = create_gdrive_resource_content(caption)
+        result.result(timeout=10)
+
+    assert match[0] == video.pk
+    assert track.text_id in match[1]
+    git_commit.assert_called_once()
+    assert _git_files(git_commit.call_args.args[0]).keys() == {
+        f"{video.dirpath}/{video.filename}.md",
+        f"{track.dirpath}/{track.filename}.md",
+    }
+
+
+@pytest.mark.parametrize("git_has_link", [False, True])
+@pytest.mark.parametrize("relink_in_studio", [False, True])
+def test_caption_retry_includes_marked_tracks_only_with_video_write(
+    imported_video, list_drive_file, git_commit, git_has_link, relink_in_studio
+):
+    """A selected caption can finish the transcript write from the same video import."""
+    video = imported_video.resource
+    website = video.website
+    _track(website, "lecture_transcript-es.pdf")
+    assert auto_link_video_captions_transcript(video)
+    caption = _track(website, "lecture_captions.vtt")
+    transcript = _track(website, "lecture_transcript.pdf")
+    git_commit.side_effect = RuntimeError("Git unavailable")
+    with pytest.raises(RuntimeError, match="Git unavailable"):
+        _sync_selected(imported_video)
+    git_commit.side_effect = None
+    video.refresh_from_db()
+    if git_has_link:
+        _sync_to_git(video)
+    if relink_in_studio:
+        del video.metadata["video_files"]["video_captions_resources"]
+        video.save(update_fields=["metadata"])
+    elif git_has_link:
+        video.title = "Unpublished title"
+        video.save(update_fields=["title"])
+
+    selected = list_drive_file(
+        website, "lecture_captions.vtt", "text/vtt", resource=caption
+    )
+    git_commit.reset_mock()
+    _sync_selected(selected)
+
+    git_commit.assert_called_once()
+    expected = {f"{caption.dirpath}/{caption.filename}.md"}
+    if not git_has_link:
+        expected.update(
+            {
+                f"{video.dirpath}/{video.filename}.md",
+                f"{transcript.dirpath}/{transcript.filename}.md",
+            }
+        )
+    assert _git_files(git_commit.call_args.args[0]).keys() == expected
 
 
 def test_video_relink_syncs_track_missing_from_git(imported_video, git_commit):

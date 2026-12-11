@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from boto3.s3.transfer import TransferConfig
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Q
 from django.utils.text import slugify
 from google.oauth2.service_account import (  # pylint:disable=no-name-in-module
@@ -532,9 +532,23 @@ def create_gdrive_resource_content(
     """Import a Drive file and return the video links to consider for Git sync."""
     try:
         resource_type = get_resource_type(drive_file)
-        resource = drive_file.resource
         basename, extension = os.path.splitext(drive_file.name)  # noqa: PTH122
         basename = f"{basename}_{extension.lstrip('.')}"
+        # A transcript's filename carries language/locale info its PDF title lacks.
+        resource_title = (
+            get_pdf_title(drive_file)
+            if extension.lower() == ".pdf"
+            and "_transcript" not in drive_file.name.lower()
+            else drive_file.name
+        )
+        # Take the same first lock for video and track imports on this site.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                [f"gdrive-resource:{drive_file.website_id}"],
+            )
+        drive_file.refresh_from_db(fields=["resource"])
+        resource = drive_file.resource
         if not resource:
             site_config = SiteConfig(drive_file.website.starter.config)
             config_item = site_config.find_item_by_name(name=CONTENT_TYPE_RESOURCE)
@@ -553,16 +567,6 @@ def create_gdrive_resource_content(
                 "file_size": drive_file.size,
                 **dict.fromkeys(settings.RESOURCE_TYPE_FIELDS, resource_type),
             }
-
-            # Transcript filenames carry language/locale info (e.g.
-            # "lecture1_transcript-fr.pdf") that a PDF's own internal title
-            # metadata doesn't, so use the filename directly for those instead.
-            resource_title = (
-                get_pdf_title(drive_file)
-                if extension.lower() == ".pdf"
-                and "_transcript" not in drive_file.name.lower()
-                else drive_file.name
-            )
 
             ownership_fields = {}
             if user_pk:
@@ -596,14 +600,8 @@ def create_gdrive_resource_content(
             resource.file = drive_file.s3_key
             if resource.metadata.get("file_size") != drive_file.size:
                 resource.metadata["file_size"] = drive_file.size
-            if (
-                extension.lower() == ".pdf"
-                and "_transcript" not in drive_file.name.lower()
-            ):
-                # update resource title if PDF metadata contains title
-                pdf_title = get_pdf_title(drive_file)
-                if pdf_title != drive_file.name:
-                    resource.title = pdf_title
+            if resource_title != drive_file.name:
+                resource.title = resource_title
             resource.save()
         drive_file.resource = resource
         drive_file.update_status(DriveFileStatus.COMPLETE)
