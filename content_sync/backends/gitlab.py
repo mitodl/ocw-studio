@@ -55,17 +55,6 @@ class GitlabBackend(BaseSyncBackend):
             raise
         return True
 
-    def read_file(self, path: str) -> str | None:
-        """Read one file from the sync branch without creating a project."""
-        repo = self.api.gl.projects.get(self.api.repo_path, lazy=True)
-        try:
-            content = repo.files.get(file_path=path, ref=settings.GIT_BRANCH_MAIN)
-        except GitlabGetError as exc:
-            if exc.response_code == HTTPStatus.NOT_FOUND:
-                return None
-            raise
-        return decode_file_contents(content)
-
     def get_rate_limit_status(self):
         """Return GitLab rate limit state if available."""
         return self.api.get_rate_limit_status()

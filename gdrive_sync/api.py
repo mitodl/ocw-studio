@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from boto3.s3.transfer import TransferConfig
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import Q
 from django.utils.text import slugify
 from google.oauth2.service_account import (  # pylint:disable=no-name-in-module
@@ -463,9 +463,7 @@ def get_pdf_title(drive_file: DriveFile) -> str:
         return drive_file.name
 
 
-def _link_video_caption_transcript_resources(
-    resource: WebsiteContent,
-) -> tuple[int, dict[str, str]] | None:
+def _link_video_caption_transcript_resources(resource: WebsiteContent) -> None:
     """
     Ensure ``video_captions_resources`` / ``video_transcript_resources`` relation
     fields are kept in sync after a gdrive resource is created or updated.
@@ -475,34 +473,19 @@ def _link_video_caption_transcript_resources(
     - If *resource* is a caption or transcript file, add it to the Video
       resource its name matches.
 
-    Return the video ID and relation fields keyed by track text ID. A video
-    import reports only the tracks it added. A track import reports its own
-    link even when it already existed, so the command can retry it.
+    Only ``_resources`` relation fields are written; legacy ``_file`` fields in
+    stored metadata are left untouched.
     """
     resource_type = (resource.metadata or {}).get("resourcetype")
 
     if resource_type == RESOURCE_TYPE_VIDEO:
-        fields = (relation_field(CAPTIONS), relation_field(TRANSCRIPT))
-        linked_before = {
-            text_id
-            for field in fields
-            for text_id in relation_text_ids(resource.metadata, field)
-        }
-        changed = auto_link_video_captions_transcript(resource)
+        auto_link_video_captions_transcript(resource)
         sync_website_content_references(resource)
-        if changed:
-            return resource.pk, {
-                text_id: field
-                for field in fields
-                for text_id in relation_text_ids(resource.metadata, field)
-                if text_id not in linked_before
-            }
-        return resource.pk, {}
-    elif match := find_video_for_caption(resource):
-        video, field = match
-        _link_resource_to_video(resource, video, field)
-        return video.pk, {resource.text_id: field}
-    return None
+        return
+    match = find_video_for_caption(resource)
+    if match:
+        video_resource, resource_field = match
+        _link_resource_to_video(resource, video_resource, resource_field)
 
 
 def _link_resource_to_video(
@@ -526,29 +509,13 @@ def _link_resource_to_video(
 
 
 @transaction.atomic
-def create_gdrive_resource_content(
-    drive_file: DriveFile, user_pk=None
-) -> tuple[int, dict[str, str]] | None:
-    """Import a Drive file and return the video links to consider for Git sync."""
+def create_gdrive_resource_content(drive_file: DriveFile, user_pk=None):
+    """Create a WebsiteContent resource from a Google Drive file"""
     try:
         resource_type = get_resource_type(drive_file)
+        resource = drive_file.resource
         basename, extension = os.path.splitext(drive_file.name)  # noqa: PTH122
         basename = f"{basename}_{extension.lstrip('.')}"
-        # A transcript's filename carries language/locale info its PDF title lacks.
-        resource_title = (
-            get_pdf_title(drive_file)
-            if extension.lower() == ".pdf"
-            and "_transcript" not in drive_file.name.lower()
-            else drive_file.name
-        )
-        # Take the same first lock for video and track imports on this site.
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                [f"gdrive-resource:{drive_file.website_id}"],
-            )
-        drive_file.refresh_from_db(fields=["resource"])
-        resource = drive_file.resource
         if not resource:
             site_config = SiteConfig(drive_file.website.starter.config)
             config_item = site_config.find_item_by_name(name=CONTENT_TYPE_RESOURCE)
@@ -567,6 +534,16 @@ def create_gdrive_resource_content(
                 "file_size": drive_file.size,
                 **dict.fromkeys(settings.RESOURCE_TYPE_FIELDS, resource_type),
             }
+
+            # Transcript filenames carry language/locale info (e.g.
+            # "lecture1_transcript-fr.pdf") that a PDF's own internal title
+            # metadata doesn't, so use the filename directly for those instead.
+            resource_title = (
+                get_pdf_title(drive_file)
+                if extension.lower() == ".pdf"
+                and "_transcript" not in drive_file.name.lower()
+                else drive_file.name
+            )
 
             ownership_fields = {}
             if user_pk:
@@ -600,12 +577,18 @@ def create_gdrive_resource_content(
             resource.file = drive_file.s3_key
             if resource.metadata.get("file_size") != drive_file.size:
                 resource.metadata["file_size"] = drive_file.size
-            if resource_title != drive_file.name:
-                resource.title = resource_title
+            if (
+                extension.lower() == ".pdf"
+                and "_transcript" not in drive_file.name.lower()
+            ):
+                # update resource title if PDF metadata contains title
+                pdf_title = get_pdf_title(drive_file)
+                if pdf_title != drive_file.name:
+                    resource.title = pdf_title
             resource.save()
         drive_file.resource = resource
         drive_file.update_status(DriveFileStatus.COMPLETE)
-        return _link_video_caption_transcript_resources(resource)
+        _link_video_caption_transcript_resources(resource)
     except PdfReadError:
         log.exception(
             "Could not create a resource from Google Drive file %s because it is not a valid PDF",  # noqa: E501
@@ -619,8 +602,6 @@ def create_gdrive_resource_content(
             f"Could not create a resource from Google Drive file {drive_file.name}"
         )
         drive_file.update_status(DriveFileStatus.FAILED)
-
-    return None
 
 
 @retry_on_failure

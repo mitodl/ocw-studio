@@ -678,13 +678,6 @@ def test_upsert_content_files_deleted(
     assert WebsiteContent.all_objects.filter(id=content.id).exists() is False
 
 
-def test_deleted_file_with_only_retry_state(mock_api_wrapper, mocker):
-    """A deleted draft with pending sync data has no Git file to remove."""
-    state = mocker.Mock(data={"pending_gdrive_video_1": True})
-    state.content.deleted = True
-    assert mock_api_wrapper.get_tree_elements(state, "", "unpublished.md") == []
-
-
 def test_delete_content_file(mocker, mock_api_wrapper, patched_destination_filepath):
     """delete_content_file should call repo.delete_file"""
     content = mock_api_wrapper.website.websitecontent_set.first()

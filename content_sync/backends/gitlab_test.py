@@ -83,20 +83,6 @@ def test_file_exists(gitlab, settings, status):
     head.assert_called_once_with(file_path=path, ref=settings.GIT_BRANCH_MAIN)
 
 
-def test_read_file(gitlab, gitlab_content_file, settings):
-    """Read the decoded sync-branch file and propagate permission errors."""
-    get_file = gitlab.api.gl.projects.get.return_value.files.get
-    path = gitlab_content_file.file_path
-    get_file.return_value = gitlab_content_file.obj
-    assert gitlab.backend.read_file(path) == gitlab_content_file.content_str
-    get_file.assert_called_once_with(file_path=path, ref=settings.GIT_BRANCH_MAIN)
-    get_file.side_effect = GitlabGetError(response_code=HTTPStatus.NOT_FOUND)
-    assert gitlab.backend.read_file(path) is None
-    get_file.side_effect = GitlabGetError(response_code=HTTPStatus.FORBIDDEN)
-    with pytest.raises(GitlabGetError):
-        gitlab.backend.read_file(path)
-
-
 def test_create_website_in_backend(gitlab):
     """create_website_in_backend should call API create_repo."""
     gitlab.backend.create_website_in_backend()
