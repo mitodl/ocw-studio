@@ -497,6 +497,7 @@ def _link_video_caption_transcript_resources(
                 for text_id in relation_text_ids(resource.metadata, field)
                 if text_id not in linked_before
             }
+        return resource.pk, {}
     elif match := find_video_for_caption(resource):
         video, field = match
         _link_resource_to_video(resource, video, field)

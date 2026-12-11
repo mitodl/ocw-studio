@@ -36,6 +36,10 @@ class BaseSyncBackend(abc.ABC):
         """Return whether the sync destination already contains this file."""
         raise NotImplementedError
 
+    def read_file(self, path: str) -> str | None:
+        """Read a text file from the sync destination, returning None if missing."""
+        raise NotImplementedError
+
     @abc.abstractmethod
     def create_website_in_backend(self):  # pragma: no cover
         """

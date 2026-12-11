@@ -301,6 +301,25 @@ def test_retry_syncs_already_linked_video(list_drive_file, git_commit, name, mim
     assert not video.content_sync_state.is_synced
 
 
+def test_caption_retry_reports_malformed_video_yaml(
+    imported_video, list_drive_file, mocker
+):
+    """Identify the Git file an operator needs to repair before retrying."""
+    video = imported_video.resource
+    caption = list_drive_file(video.website, "lecture_captions.vtt", "text/vtt")
+    _sync_selected(caption)
+    video.refresh_from_db()
+    video.title = "Pending video edit"
+    video.save(update_fields=["title"])
+    mocker.patch.object(GithubBackend, "read_file", return_value="---\nvideo_files: [")
+
+    path = f"{video.dirpath}/{video.filename}.md"
+    with pytest.raises(
+        CommandError, match=f"Could not read video metadata from {path}"
+    ):
+        _sync_selected(caption)
+
+
 @pytest.mark.parametrize(
     ("existing_name", "new_name"),
     [
@@ -311,12 +330,21 @@ def test_retry_syncs_already_linked_video(list_drive_file, git_commit, name, mim
 def test_video_sync_includes_only_newly_linked_tracks(
     imported_video, git_commit, existing_name, new_name
 ):
-    """A video import leaves an already-linked track's unpublished Markdown pending."""
+    """A video import and its retry include only the newly linked track."""
     video = imported_video.resource
     website = video.website
     existing = _track(website, existing_name)
     assert auto_link_video_captions_transcript(video)
     new = _track(website, new_name)
+    video_path = f"{video.dirpath}/{video.filename}.md"
+    expected_paths = {video_path, f"{new.dirpath}/{new.filename}.md"}
+
+    git_commit.side_effect = RuntimeError("Git unavailable")
+    with pytest.raises(RuntimeError, match="Git unavailable"):
+        _sync_selected(imported_video)
+    assert _git_files(git_commit.call_args.args[0]).keys() == expected_paths
+    assert new in video.referenced_by.all()
+    git_commit.side_effect = None
     git_commit.reset_mock()
 
     _sync_selected(imported_video)
@@ -324,8 +352,7 @@ def test_video_sync_includes_only_newly_linked_tracks(
     git_commit.assert_called_once()
     elements, author = git_commit.call_args.args
     files = _git_files(elements)
-    video_path = f"{video.dirpath}/{video.filename}.md"
-    assert files.keys() == {video_path, f"{new.dirpath}/{new.filename}.md"}
+    assert files.keys() == expected_paths
     assert new_name in files[video_path]
     assert existing_name in files[video_path]
     assert author == website.owner

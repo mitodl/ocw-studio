@@ -51,9 +51,10 @@ class _NotImplementedBackend(BaseSyncBackend):
 
 
 def test_base_sync_backend_subclass_implemented(mocker):
-    """Verify BaseSyncBackend doesn't unimplemented subclasses"""
-    # no errors
-    _ImplementedBackend(mocker.Mock())
+    """A concrete backend can inherit the default file reader."""
+    backend = _ImplementedBackend(mocker.Mock())
+    with pytest.raises(NotImplementedError):
+        backend.read_file("content/video.md")
 
 
 def test_base_sync_backend_subclass_not_implemented(mocker):

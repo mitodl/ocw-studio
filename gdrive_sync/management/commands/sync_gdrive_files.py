@@ -12,6 +12,7 @@ from django.db import transaction
 from content_sync.api import get_sync_backend
 from content_sync.constants import GIT_DATA_FILEPATH
 from content_sync.management.utils import get_commit_user, run_deferred_tasks
+from content_sync.models import ContentSyncState
 from content_sync.repair import collect_repaired_content
 from content_sync.utils import get_destination_filepath
 from gdrive_sync.api import (
@@ -26,6 +27,33 @@ from websites.models import Website, WebsiteContent
 from websites.utils import get_dict_field, relation_text_ids
 
 log = logging.getLogger(__name__)
+
+
+def _pending_video_key(video_id):
+    return f"pending_gdrive_video_{video_id}"
+
+
+@transaction.atomic
+def _import_resource(drive_file):
+    """Save the new video links and their pending Git writes together."""
+    match = create_gdrive_resource_content(drive_file)
+    if match and match[0] == drive_file.resource_id:
+        video_id, fields = match
+        states = (
+            ContentSyncState.objects.select_for_update(of=("self",))
+            .filter(
+                content__website_id=drive_file.website_id,
+                content__text_id__in=fields,
+                synced_checksum__isnull=True,
+            )
+            .exclude(data__has_key=GIT_DATA_FILEPATH)
+            .order_by("pk")
+        )
+        # A successful Git write replaces the track's markers with its filepath.
+        for state in states:
+            state.data = {**(state.data or {}), _pending_video_key(video_id): True}
+            state.save(update_fields=["data"])
+    return match
 
 
 def _missing_video_link(video, resource, field, published):
@@ -59,9 +87,12 @@ def _video_needs_retry(backend, video, fields_by_resource):
     if not path:
         return False
     contents = backend.read_file(path)
-    published = {} if contents is None else next(yaml.safe_load_all(contents), None)
+    msg = f"Could not read video metadata from {path}"
+    try:
+        published = {} if contents is None else next(yaml.safe_load_all(contents), None)
+    except yaml.YAMLError as exc:
+        raise CommandError(msg) from exc
     if not isinstance(published, dict):
-        msg = f"Could not read video metadata from {path}"
         raise CommandError(msg)
     return any(
         _missing_video_link(
@@ -139,7 +170,7 @@ class Command(WebsiteFilterCommand):
 
                         # Get the related drive file and update status
                         drive_file = DriveFile.objects.get(file_id=gdrive_file["id"])
-                        match = create_gdrive_resource_content(drive_file)
+                        match = _import_resource(drive_file)
                         if drive_file.resource_id is not None:
                             content_ids.add(drive_file.resource_id)
                         if match:
@@ -184,7 +215,7 @@ class Command(WebsiteFilterCommand):
             if video.pk in selected_ids:
                 tracks = video.referenced_by.filter(
                     website=website,
-                    text_id__in=links,
+                    content_sync_state__data__has_key=_pending_video_key(video.pk),
                     content_sync_state__synced_checksum__isnull=True,
                 ).exclude(content_sync_state__data__has_key=GIT_DATA_FILEPATH)
                 content_ids.update(tracks.values_list("pk", flat=True))
