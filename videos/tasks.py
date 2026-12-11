@@ -1,6 +1,7 @@
 """Video tasks"""
 
 import logging
+from dataclasses import asdict
 from urllib.parse import urljoin
 
 import celery
@@ -38,11 +39,13 @@ from videos.constants import (
     ARCHIVE_URL_FILESIZE_TASK_RATE_LIMIT,
     DESTINATION_YOUTUBE,
     S3_FILESIZE_TASK_RATE_LIMIT,
+    YT_COURSE_TAG_REMOVAL_LOCK_TTL,
     YT_THUMBNAIL_IMG,
     VideoFileStatus,
     VideoStatus,
     YouTubeStatus,
 )
+from videos.course_tag_removal import CourseTagRemovalSummary, remove_course_tags
 from videos.exceptions import (
     raise_head_request_error,
     raise_invalid_response_error,
@@ -758,3 +761,38 @@ def backfill_caption_or_transcript_file_size(self, resource_id: int):
             resource.website.short_id,
         )
         raise self.retry(exc=exc) from exc
+
+
+@app.task
+@single_task(timeout=YT_COURSE_TAG_REMOVAL_LOCK_TTL, raise_block=False, per_arg=False)
+def remove_youtube_course_tags(quota_limit: int | None = None) -> dict | None:
+    """
+    Remove the course slug tag from YouTube videos and Studio, within a quota.
+
+    Beat runs this daily. Videos it leaves or fails on are listed again the next day.
+
+    Args:
+        quota_limit: YouTube quota units this run may use. None means the
+            YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT setting.
+    """
+    if quota_limit is None:
+        quota_limit = settings.YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT
+    if not is_youtube_enabled() or quota_limit <= 0:
+        log.info("Skipping YouTube course tag removal, YouTube off or no quota")
+        return None
+
+    summary = remove_course_tags(YouTubeApi(), quota_limit=quota_limit)
+    log.info(
+        "YouTube course tag removal: youtube_updated=%d studio_only=%d errors=%d "
+        "remaining=%d quota_used=%d",
+        summary.youtube_updated,
+        summary.studio_only,
+        summary.errors,
+        summary.remaining,
+        summary.quota_used,
+    )
+    if summary == CourseTagRemovalSummary():
+        log.info(
+            "No YouTube course tags left to remove. The daily task can be turned off."
+        )
+    return asdict(summary)

@@ -36,6 +36,7 @@ from videos.constants import (
     VideoStatus,
     YouTubeStatus,
 )
+from videos.course_tag_removal import CourseTagRemovalSummary
 from videos.factories import VideoFactory, VideoFileFactory
 from videos.models import VideoFile
 from videos.tasks import (
@@ -45,6 +46,7 @@ from videos.tasks import (
     create_drivefile,
     delete_s3_objects,
     mail_transcripts_complete_notification,
+    remove_youtube_course_tags,
     start_transcript_job,
     update_transcripts_for_updated_videos,
     update_transcripts_for_video,
@@ -1630,3 +1632,87 @@ def test_start_transcript_job_no_retry_on_unexpected_error(mocker, settings):
         start_transcript_job.apply([video.id])
 
     mock_retry.assert_not_called()
+
+
+def _single_task_lock(mocker, *, acquired):
+    """Grant or refuse the @single_task Redis lock"""
+    mock_redis = mocker.MagicMock()
+    mock_redis.lock.return_value.acquire.return_value = acquired
+    mocker.patch(
+        "content_sync.decorators.get_redis_connection", return_value=mock_redis
+    )
+    return mock_redis
+
+
+@pytest.mark.parametrize(
+    ("quota_limit", "setting", "expected_limit"), [(6500, 0, 6500), (None, 300, 300)]
+)
+def test_remove_youtube_course_tags_runs(
+    mocker, settings, quota_limit, setting, expected_limit
+):
+    """The task removes tags within the given quota, or the setting's"""
+    settings.YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT = setting
+    _single_task_lock(mocker, acquired=True)
+    mocker.patch("videos.tasks.is_youtube_enabled", return_value=True)
+    mocker.patch("videos.tasks.YouTubeApi")
+    mock_remove = mocker.patch(
+        "videos.tasks.remove_course_tags",
+        return_value=CourseTagRemovalSummary(youtube_updated=2, quota_used=101),
+    )
+
+    result = remove_youtube_course_tags(quota_limit=quota_limit)
+
+    assert result == {
+        "youtube_updated": 2,
+        "studio_only": 0,
+        "errors": 0,
+        "quota_used": 101,
+        "remaining": 0,
+    }
+    assert mock_remove.call_args.kwargs == {"quota_limit": expected_limit}
+
+
+@pytest.mark.parametrize(("enabled", "quota_limit"), [(False, 6500), (True, 0)])
+def test_remove_youtube_course_tags_skips(mocker, enabled, quota_limit):
+    """The task does nothing without YouTube or without a quota"""
+    _single_task_lock(mocker, acquired=True)
+    mocker.patch("videos.tasks.is_youtube_enabled", return_value=enabled)
+    mock_remove = mocker.patch("videos.tasks.remove_course_tags")
+
+    assert remove_youtube_course_tags(quota_limit=quota_limit) is None
+    mock_remove.assert_not_called()
+
+
+def test_remove_youtube_course_tags_skips_when_locked(mocker):
+    """A second run skips while one holds the lock"""
+    mock_redis = _single_task_lock(mocker, acquired=False)
+    mocker.patch("videos.tasks.is_youtube_enabled", return_value=True)
+    mock_remove = mocker.patch("videos.tasks.remove_course_tags")
+
+    assert remove_youtube_course_tags(quota_limit=6500) is None
+    mock_remove.assert_not_called()
+    mock_redis.lock.assert_called_once_with(
+        "remove_youtube_course_tags-id-single", timeout=60 * 60
+    )
+
+
+def test_remove_youtube_course_tags_acks_early():
+    """A redelivered message must not start a second full-quota run the same day"""
+    assert not remove_youtube_course_tags.acks_late
+
+
+def test_remove_youtube_course_tags_logs_when_nothing_left(mocker):
+    """A run that finds no tagged videos says the task can be turned off"""
+    _single_task_lock(mocker, acquired=True)
+    mocker.patch("videos.tasks.is_youtube_enabled", return_value=True)
+    mocker.patch("videos.tasks.YouTubeApi")
+    mocker.patch(
+        "videos.tasks.remove_course_tags", return_value=CourseTagRemovalSummary()
+    )
+    mock_log = mocker.patch("videos.tasks.log")
+
+    remove_youtube_course_tags(quota_limit=6500)
+
+    mock_log.info.assert_any_call(
+        "No YouTube course tags left to remove. The daily task can be turned off."
+    )

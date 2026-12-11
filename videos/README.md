@@ -72,6 +72,12 @@ The YouTube Data API v3 enforces a **daily quota of 10,000 units** (resets at mi
 | `captions.insert`        | 400 units  |                                               |
 | `captions.update`        | 450 units  |                                               |
 
+### Daily course tag removal
+
+Studio used to tag every YouTube video with its course URL slug. The `remove_youtube_course_tags` Celery task removes that tag from YouTube and from the resource's YouTube Tags field. On production, beat runs it daily at 06:00 UTC, shortly before the midnight Pacific quota reset, so it uses what the day left. If the day's quota runs out first, the run stops and the rest waits for the next day. It is not scheduled on RC, whose database holds production YouTube IDs.
+
+Each run uses at most `YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT` quota units (default 6500), which is about 129 video updates. Set it to 0 to turn the task off. A video that is left over or fails is picked up the next day.
+
 # Testing PRs with Transcoding
 
 Before working on, testing, or reviewing any PR that requires a video to be uploaded to YouTube, make sure that AWS buckets (instead of local Minio storage) are being used for testing. To do that, set `OCW_STUDIO_ENVIRONMENT` to any value other than `dev`.

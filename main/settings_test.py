@@ -8,6 +8,7 @@ import sys
 from unittest import mock
 
 import pytest
+from celery.schedules import crontab
 from django.conf import settings
 from django.core import mail
 from django.core.exceptions import ImproperlyConfigured
@@ -57,6 +58,29 @@ class TestSettings(TestCase):
         # Restore settings to original settings after test
         self.addCleanup(cleanup_settings)
         return vars(sys.modules["main.settings"])
+
+    def test_remove_youtube_course_tags_beat_entry(self):
+        """Beat removes course tags daily at 06:00 UTC, only on production"""
+        settings_vars = self.patch_settings(
+            {**REQUIRED_SETTINGS, "OCW_STUDIO_ENVIRONMENT": "production"}
+        )
+        entry = settings_vars["CELERY_BEAT_SCHEDULE"]["remove-youtube-course-tags"]
+        assert entry["task"] == "videos.tasks.remove_youtube_course_tags"
+        assert entry["schedule"] == crontab(minute=0, hour=6)
+        assert entry["kwargs"] == {"quota_limit": 6500}
+
+        for values in (
+            {"OCW_STUDIO_ENVIRONMENT": "rc"},
+            {
+                "OCW_STUDIO_ENVIRONMENT": "production",
+                "YT_COURSE_TAG_REMOVAL_QUOTA_LIMIT": "0",
+            },
+        ):
+            settings_vars = self.patch_settings({**REQUIRED_SETTINGS, **values})
+            assert (
+                "remove-youtube-course-tags"
+                not in (settings_vars["CELERY_BEAT_SCHEDULE"])
+            )
 
     def test_s3_settings(self):
         """Verify that we enable and configure S3 with a variable"""
