@@ -61,20 +61,26 @@ def test_backend_exists(github, exists):
 @pytest.mark.parametrize(
     "lookup", ["file", "directory", HTTPStatus.NOT_FOUND, HTTPStatus.FORBIDDEN]
 )
-def test_file_exists(github, settings, mocker, lookup):
-    """Only a file at the exact path counts as a present repair destination."""
+@pytest.mark.parametrize("method", ["file_exists", "read_file"])
+def test_file_lookup(github, settings, github_content_file, lookup, method):
+    """Check the contents or existence of a file on the sync branch."""
     get_contents = github.api.git.get_repo.return_value.get_contents
     if isinstance(lookup, HTTPStatus):
         get_contents.side_effect = GithubException(status=lookup, data={}, headers={})
     else:
-        entry = mocker.Mock(type="file")
+        entry = github_content_file.obj
         get_contents.return_value = entry if lookup == "file" else [entry]
-    path = "content/resource/handout.md"
+    path = github_content_file.path
+    lookup_file = getattr(github.backend, method)
     if lookup == HTTPStatus.FORBIDDEN:
         with pytest.raises(GithubException):
-            github.backend.file_exists(path)
+            lookup_file(path)
+    elif method == "read_file":
+        assert lookup_file(path) == (
+            github_content_file.content_str if lookup == "file" else None
+        )
     else:
-        assert github.backend.file_exists(path) is (lookup == "file")
+        assert lookup_file(path) is (lookup == "file")
     github.api.git.get_repo.assert_called_once_with(
         f"{settings.GIT_ORGANIZATION}/{github.backend.website.short_id}", lazy=True
     )

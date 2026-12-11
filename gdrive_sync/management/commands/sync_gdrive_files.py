@@ -1,14 +1,19 @@
 """Sync GDrive files with DB resources."""
 
 import logging
+from collections import defaultdict
 from functools import partial
 from itertools import chain
 
+import yaml
+from django.core.management import CommandError
 from django.db import transaction
 
 from content_sync.api import get_sync_backend
+from content_sync.constants import GIT_DATA_FILEPATH
 from content_sync.management.utils import get_commit_user, run_deferred_tasks
 from content_sync.repair import collect_repaired_content
+from content_sync.utils import get_destination_filepath
 from gdrive_sync.api import (
     create_gdrive_resource_content,
     process_file_result,
@@ -18,8 +23,54 @@ from gdrive_sync.models import DriveFile
 from gdrive_sync.tasks import _get_gdrive_files, process_drive_file
 from main.management.commands.filter import WebsiteFilterCommand
 from websites.models import Website, WebsiteContent
+from websites.utils import get_dict_field, relation_text_ids
 
 log = logging.getLogger(__name__)
+
+
+def _missing_video_link(video, resource, field, published):
+    """Check the selected relation against its saved Git representation."""
+    if not resource.file or resource.text_id not in relation_text_ids(
+        video.metadata, field
+    ):
+        return False
+    entries = get_dict_field(published, field)
+    if not isinstance(entries, list):
+        # Older Git files can still hold Studio's relation IDs.
+        return resource.text_id not in relation_text_ids(published, field)
+    # Video front matter uses the public site path for uploaded files.
+    path = f"/{resource.file.name.lstrip('/')}"
+    if video.website.url_path:
+        path = path.replace(video.website.s3_path, video.website.url_path, 1)
+    return not any(
+        isinstance(entry, dict) and entry.get("file") == path for entry in entries
+    )
+
+
+def _video_needs_retry(backend, video, fields_by_resource):
+    """Retry the video only if Git is missing a selected caption or transcript."""
+    state = getattr(video, "content_sync_state", None)
+    if state is None or state.is_synced:
+        return False
+    # The video itself may have an unrelated pending rename.
+    path = (state.data or {}).get(GIT_DATA_FILEPATH) or get_destination_filepath(
+        video, backend.site_config
+    )
+    if not path:
+        return False
+    contents = backend.read_file(path)
+    published = {} if contents is None else next(yaml.safe_load_all(contents), None)
+    if not isinstance(published, dict):
+        msg = f"Could not read video metadata from {path}"
+        raise CommandError(msg)
+    return any(
+        _missing_video_link(
+            video, resource, fields_by_resource[resource.text_id], published
+        )
+        for resource in video.website.websitecontent_set.filter(
+            text_id__in=fields_by_resource
+        )
+    )
 
 
 class Command(WebsiteFilterCommand):
@@ -68,6 +119,7 @@ class Command(WebsiteFilterCommand):
         for website in website_queryset:
             gdrive_subfolder_files, _ = _get_gdrive_files(website)
             content_ids = set()
+            video_links = defaultdict(dict)
 
             with collect_repaired_content() as repair:
                 for gdrive_file in chain.from_iterable(gdrive_subfolder_files.values()):
@@ -87,7 +139,12 @@ class Command(WebsiteFilterCommand):
 
                         # Get the related drive file and update status
                         drive_file = DriveFile.objects.get(file_id=gdrive_file["id"])
-                        content_ids.update(create_gdrive_resource_content(drive_file))
+                        match = create_gdrive_resource_content(drive_file)
+                        if drive_file.resource_id is not None:
+                            content_ids.add(drive_file.resource_id)
+                        if match:
+                            video_id, fields = match
+                            video_links[video_id].update(fields)
 
                         # Transcode video if this is a video file
                         if drive_file.is_video():
@@ -99,21 +156,41 @@ class Command(WebsiteFilterCommand):
                         )
 
             transaction.on_commit(
-                partial(self._sync_content, website, content_ids, repair, commit_user),
+                partial(
+                    self._sync_content,
+                    website,
+                    content_ids,
+                    video_links,
+                    repair,
+                    commit_user,
+                ),
                 using=repair.connection.alias,
             )
 
         self.stdout.write("Done")
 
     @staticmethod
-    def _sync_content(website, content_ids, repair, commit_user):
+    def _sync_content(website, selected_ids, video_links, repair, commit_user):
         worker_checksums = run_deferred_tasks(repair.tasks)
-        content_ids.update(repair.prepare_sync(worker_checksums))
-        if content_ids:
-            content = WebsiteContent.all_objects.filter(
-                website=website, pk__in=content_ids
-            )
-            backend = get_sync_backend(website)
-            backend.sync_all_content_to_backend(
-                query_set=content, commit_user=commit_user
-            )
+        content_ids = selected_ids.union(repair.prepare_sync(worker_checksums))
+        if not content_ids:
+            return
+        backend = get_sync_backend(website)
+        videos = website.websitecontent_set.filter(pk__in=video_links).select_related(
+            "content_sync_state"
+        )
+        for video in videos:
+            links = video_links[video.pk]
+            if video.pk in selected_ids:
+                tracks = video.referenced_by.filter(
+                    website=website,
+                    text_id__in=links,
+                    content_sync_state__synced_checksum__isnull=True,
+                ).exclude(content_sync_state__data__has_key=GIT_DATA_FILEPATH)
+                content_ids.update(tracks.values_list("pk", flat=True))
+            elif video.pk not in content_ids and _video_needs_retry(
+                backend, video, links
+            ):
+                content_ids.add(video.pk)
+        content = WebsiteContent.all_objects.filter(website=website, pk__in=content_ids)
+        backend.sync_all_content_to_backend(query_set=content, commit_user=commit_user)

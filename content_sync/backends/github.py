@@ -53,8 +53,7 @@ class GithubBackend(BaseSyncBackend):
         """Determine if the website repo exists"""
         return self.api.repo_exists()
 
-    def file_exists(self, path: str) -> bool:
-        """Check one file on the sync branch without creating a repository."""
+    def _get_file(self, path: str) -> ContentFile | None:
         repo = self.api.git.get_repo(
             f"{settings.GIT_ORGANIZATION}/{self.website.short_id}", lazy=True
         )
@@ -62,9 +61,20 @@ class GithubBackend(BaseSyncBackend):
             content = repo.get_contents(path, ref=settings.GIT_BRANCH_MAIN)
         except GithubException as exc:
             if exc.status == HTTPStatus.NOT_FOUND:
-                return False
+                return None
             raise
-        return not isinstance(content, list) and content.type == "file"
+        if isinstance(content, list) or content.type != "file":
+            return None
+        return content
+
+    def file_exists(self, path: str) -> bool:
+        """Check one file on the sync branch without creating a repository."""
+        return self._get_file(path) is not None
+
+    def read_file(self, path: str) -> str | None:
+        """Read one file from the sync branch."""
+        content = self._get_file(path)
+        return decode_file_contents(content) if content is not None else None
 
     def get_rate_limit_status(self):
         """Return github rate limit state."""

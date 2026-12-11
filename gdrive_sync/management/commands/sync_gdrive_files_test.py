@@ -6,9 +6,13 @@ import pytest
 from django.core.management import CommandError, call_command
 from django.test import TestCase
 
+from content_sync.api import get_sync_backend
+from content_sync.backends.github import GithubBackend
+from gdrive_sync.constants import DRIVE_FOLDER_VIDEOS_FINAL
 from gdrive_sync.factories import DriveFileFactory
 from gdrive_sync.management.commands import sync_gdrive_files
 from users.factories import UserFactory
+from websites.api import auto_link_video_captions_transcript
 from websites.constants import CONTENT_TYPE_RESOURCE, RESOURCE_TYPE_VIDEO
 from websites.factories import (
     WebsiteContentFactory,
@@ -22,6 +26,28 @@ pytestmark = pytest.mark.django_db
 def _sync_files(**options):
     with TestCase.captureOnCommitCallbacks(execute=True):
         call_command("sync_gdrive_files", **options)
+
+
+def _sync_selected(drive_file):
+    site = drive_file.website
+    _sync_files(filter=site.name, filename=drive_file.name, user=site.owner.email)
+
+
+def _sync_to_git(content):
+    get_sync_backend(content.website).sync_all_content_to_backend(
+        query_set=content.website.websitecontent_set.filter(pk=content.pk)
+    )
+
+
+def _track(website, name):
+    return WebsiteContentFactory.create(
+        website=website,
+        type=CONTENT_TYPE_RESOURCE,
+        is_page_content=True,
+        dirpath="content/resources",
+        filename=name.replace(".", "_"),
+        file=f"{website.s3_path}/{name}",
+    )
 
 
 @pytest.fixture
@@ -41,13 +67,15 @@ def list_drive_file(drive_listing, mocker):
     """List an uploaded file and let Studio import and link the real resource."""
     mocker.patch.object(sync_gdrive_files, "process_file_result")
     mocker.patch.object(sync_gdrive_files.process_drive_file, "apply")
+    mocker.patch.object(sync_gdrive_files, "transcode_gdrive_video")
 
-    def list_file(website, name, mime_type):
+    def list_file(website, name, mime_type, **fields):
         drive_file = DriveFileFactory.create(
             website=website,
             name=name,
             mime_type=mime_type,
             s3_key=f"{website.s3_path}/{name}",
+            **fields,
         )
         drive_listing.return_value = (
             {"files": [{"id": drive_file.pk, "name": name}]},
@@ -60,12 +88,41 @@ def list_drive_file(drive_listing, mocker):
 
 
 @pytest.fixture
+def imported_video(list_drive_file, git_commit):
+    selected = list_drive_file(
+        WebsiteFactory.create(),
+        "lecture.mp4",
+        "video/mp4",
+        drive_path=DRIVE_FOLDER_VIDEOS_FINAL,
+    )
+    _sync_selected(selected)
+    selected.refresh_from_db()
+    return selected
+
+
+@pytest.fixture
 def git_commit(mocker, settings):
-    """Capture the serialized files that the GitHub backend would commit."""
+    """Keep committed files available for subsequent reads from the sync branch."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
+    settings.CONTENT_SYNC_RETRIES = 1
     mocker.patch("content_sync.apis.github.get_token")
     mocker.patch("content_sync.apis.github.Github")
-    return mocker.patch("content_sync.apis.github.GithubApiWrapper.commit_tree")
+    files = {}
+    mocker.patch.object(GithubBackend, "read_file", side_effect=files.get)
+
+    def commit(elements, _author):
+        files.update(_git_files(elements))
+
+    return mocker.patch(
+        "content_sync.apis.github.GithubApiWrapper.commit_tree", wraps=commit
+    )
+
+
+def _git_files(elements):
+    return {
+        element._identity["path"]: element._identity["content"]  # noqa: SLF001
+        for element in elements
+    }
 
 
 @pytest.mark.parametrize("actor", ["missing", "unknown", "inactive"])
@@ -183,14 +240,11 @@ def test_commits_deferred_video_file_size(list_drive_file, git_commit, mocker):
         ),
     )
 
-    _sync_files(filter=website.name, filename=caption.name, user=website.owner.email)
+    _sync_selected(caption)
 
     git_commit.assert_called_once()
     elements, author = git_commit.call_args.args
-    files = {
-        element._identity["path"]: element._identity["content"]  # noqa: SLF001
-        for element in elements
-    }
+    files = _git_files(elements)
     assert "file_size: 2048\n" in files["content/resources/lecture_mp4.md"]
     assert author == website.owner
 
@@ -203,47 +257,103 @@ def test_commits_deferred_video_file_size(list_drive_file, git_commit, mocker):
     ],
 )
 def test_retry_syncs_already_linked_video(list_drive_file, git_commit, name, mime_type):
-    """A retry publishes the pending link and leaves unrelated edits pending."""
+    """Retry a missing link, then keep later edits to the same video pending."""
     website = WebsiteFactory.create()
     selected = list_drive_file(website, name, mime_type)
+    earlier = _track(website, "lecture_captions-es.vtt")
     video = WebsiteContentFactory.create(
         website=website,
         type=CONTENT_TYPE_RESOURCE,
         is_page_content=True,
         filename="lecture_mp4",
-        metadata={"resourcetype": RESOURCE_TYPE_VIDEO},
+        metadata={
+            "resourcetype": RESOURCE_TYPE_VIDEO,
+            "video_files": {"video_captions_resources": {"content": [earlier.text_id]}},
+        },
     )
-    video_state = video.content_sync_state
-    video_state.synced_checksum = video_state.current_checksum
-    video_state.save(update_fields=["synced_checksum"])
-    unrelated = WebsiteContentFactory.create(
-        website=website,
-        type=CONTENT_TYPE_RESOURCE,
-        is_page_content=True,
-        metadata={"resourcetype": RESOURCE_TYPE_VIDEO},
-    )
-    options = {"filter": website.name, "filename": name, "user": website.owner.email}
+    _sync_to_git(video)
     git_commit.side_effect = RuntimeError("Git unavailable")
     with pytest.raises(RuntimeError, match="Git unavailable"):
-        _sync_files(**options)
+        _sync_selected(selected)
     selected.refresh_from_db()
     assert selected.resource in video.referenced_by.all()
-    video_state.refresh_from_db()
-    assert not video_state.is_synced
 
     git_commit.side_effect = None
+    # The selected file may already be in Git while its link on the video is missing.
+    _sync_to_git(selected.resource)
     git_commit.reset_mock()
-    _sync_files(**options)
+    _sync_selected(selected)
 
     git_commit.assert_called_once()
-    video_state.refresh_from_db()
-    selected.resource.refresh_from_db()
-    unrelated.refresh_from_db()
-    assert video_state.is_synced
-    assert selected.resource.content_sync_state.is_synced
-    assert not unrelated.content_sync_state.is_synced
+    elements, _ = git_commit.call_args.args
+    files = _git_files(elements)
+    video_path = f"{video.dirpath}/{video.filename}.md"
+    GithubBackend.read_file.assert_called_once_with(video_path)
+    assert files.keys() == {video_path}
+    assert f"/{website.url_path}/{name}" in files[video_path]
+    video.refresh_from_db()
+    video.title = "Another editor's pending title"
+    video.updated_by = UserFactory.create()
+    video.save(update_fields=["title", "updated_by"])
+    _sync_selected(selected)
+    git_commit.assert_called_once()
+    video.refresh_from_db()
+    assert not video.content_sync_state.is_synced
 
-    _sync_files(**options)
+
+@pytest.mark.parametrize(
+    ("existing_name", "new_name"),
+    [
+        ("lecture_captions-es.vtt", "lecture_captions.vtt"),
+        ("lecture_transcript-es.pdf", "lecture_transcript.pdf"),
+    ],
+)
+def test_video_sync_includes_only_newly_linked_tracks(
+    imported_video, git_commit, existing_name, new_name
+):
+    """A video import leaves an already-linked track's unpublished Markdown pending."""
+    video = imported_video.resource
+    website = video.website
+    existing = _track(website, existing_name)
+    assert auto_link_video_captions_transcript(video)
+    new = _track(website, new_name)
+    git_commit.reset_mock()
+
+    _sync_selected(imported_video)
+
+    git_commit.assert_called_once()
+    elements, author = git_commit.call_args.args
+    files = _git_files(elements)
+    video_path = f"{video.dirpath}/{video.filename}.md"
+    assert files.keys() == {video_path, f"{new.dirpath}/{new.filename}.md"}
+    assert new_name in files[video_path]
+    assert existing_name in files[video_path]
+    assert author == website.owner
+    _sync_selected(imported_video)
+    git_commit.assert_called_once()
+    existing.refresh_from_db()
+    assert existing.content_sync_state.synced_checksum is None
+
+
+def test_video_relink_syncs_track_missing_from_git(imported_video, git_commit):
+    """The video can already name the caption in Git while its Markdown is missing."""
+    video = imported_video.resource
+    track = _track(video.website, "lecture_captions.vtt")
+    auto_link_video_captions_transcript(video)
+    _sync_to_git(video)
+    del video.metadata["video_files"]["video_captions_resources"]
+    video.save(update_fields=["metadata"])
+    git_commit.reset_mock()
+
+    _sync_selected(imported_video)
+
+    git_commit.assert_called_once()
+    assert _git_files(git_commit.call_args.args[0]).keys() == {
+        f"{track.dirpath}/{track.filename}.md"
+    }
+    track.title = "Pending caption edit"
+    track.save(update_fields=["title"])
+    _sync_selected(imported_video)
     git_commit.assert_called_once()
 
 
