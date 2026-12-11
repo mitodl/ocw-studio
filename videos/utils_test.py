@@ -11,8 +11,8 @@ from videos.utils import (
     create_new_content,
     generate_s3_path,
     get_content_dirpath,
-    get_tags_with_course,
     get_video_base_filename,
+    normalize_tags,
     parse_caption_language_locale,
     resolve_language_locale,
     resource_file_paths,
@@ -110,74 +110,20 @@ def test_create_new_content(mocker):
     mock_uuid_string.assert_called_once()
 
 
-def test_get_tags_with_course_string_tags():
-    """Test getting tags with course name from string tags."""
-    metadata = {"video_metadata": {"video_tags": "Calculus, MATHEMATICS"}}
-    course_name = "18-01-fall-2020"
-
-    result = get_tags_with_course(metadata, course_name)
-
-    # Tags should be lowercased, and sorted alphabetically
-    assert result == "18-01-fall-2020, calculus, mathematics"
-    # Original metadata should not be modified
-    assert metadata["video_metadata"]["video_tags"] == "Calculus, MATHEMATICS"
-
-
-def test_get_tags_with_course_no_existing_tags():
-    """Test getting tags when no existing tags."""
-    metadata = {"video_metadata": {}}
-    course_name = "course-123"
-
-    result = get_tags_with_course(metadata, course_name)
-
-    # Course slug should be added
-    assert result == "course-123"
-
-
-def test_get_tags_with_course_already_exists():
-    """Test getting tags when course name already in tags."""
-    metadata = {"video_metadata": {"video_tags": "Python, MY-COURSE, Django"}}
-    course_name = "my-course"
-
-    result = get_tags_with_course(metadata, course_name)
-
-    # Duplicates removed case-insensitively, and sorted alphabetically
-    assert result == "django, my-course, python"
-    # Original metadata should not be modified
-    assert metadata["video_metadata"]["video_tags"] == "Python, MY-COURSE, Django"
-
-
-def test_get_tags_with_course_empty_string():
-    """Test getting tags with empty string."""
-    metadata = {"video_metadata": {"video_tags": ""}}
-    course_name = "new-course"
-
-    result = get_tags_with_course(metadata, course_name)
-
-    # Course slug added
-    assert result == "new-course"
-
-
-def test_get_tags_with_course_mixed_case_duplicates():
-    """Test that mixed case duplicates are handled correctly."""
-    metadata = {"video_metadata": {"video_tags": "Python, python, PYTHON, django"}}
-    course_name = "my-course"
-
-    result = get_tags_with_course(metadata, course_name)
-
-    # Duplicates should be removed (case-insensitive), sorted
-    assert result == "django, my-course, python"
-
-
-def test_get_tags_with_course_whitespace_handling():
-    """Test that whitespace in tags is properly stripped."""
-    metadata = {"video_metadata": {"video_tags": "  Python  ,  Django  ,  AI  "}}
-    course_name = "  my-course  "
-
-    result = get_tags_with_course(metadata, course_name)
-
-    # Whitespace stripped from tags, then sorted
-    assert result == "ai, django, my-course, python"
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        ("Calculus, MATHEMATICS", "calculus, mathematics"),
+        ("Python, python, PYTHON, django", "django, python"),
+        ("  Python  ,  Django  ,  AI  ", "ai, django, python"),
+        ("Python, , Django,", "django, python"),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_normalize_tags(tags, expected):
+    """normalize_tags lowercases, strips, de-duplicates and sorts tags."""
+    assert normalize_tags(tags) == expected
 
 
 @pytest.mark.parametrize(

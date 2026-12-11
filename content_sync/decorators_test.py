@@ -13,7 +13,7 @@ from external_resources.tasks import (
     update_wayback_jobs_status_batch,
 )
 from gdrive_sync.tasks import import_website_files
-from videos.tasks import update_youtube_statuses, update_youtube_tags_batch
+from videos.tasks import update_youtube_statuses
 
 
 @pytest.fixture
@@ -210,13 +210,6 @@ def test_single_task_per_arg_false(mock_redis, celery_app, bind, args):
             {"job_ids": ["job-1"]},
             "update_wayback_jobs_status_batch-id-single",
             id="update_wayback_jobs_status_batch-job-ids-kwarg",
-        ),
-        pytest.param(
-            update_youtube_tags_batch,
-            [["yt-1", "yt-2"]],
-            {"add_course_tag": True},
-            "update_youtube_tags_batch-id-single",
-            id="update_youtube_tags_batch-task-wide",
         ),
     ],
 )

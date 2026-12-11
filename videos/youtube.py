@@ -28,7 +28,7 @@ from videos.constants import (
 )
 from videos.messages import YouTubeUploadFailureMessage, YouTubeUploadSuccessMessage
 from videos.models import VideoFile
-from videos.utils import get_course_tag, get_tags_with_course, parse_tags
+from videos.utils import normalize_tags, parse_tags
 from websites.api import is_ocw_site
 from websites.constants import RESOURCE_TYPE_VIDEO
 from websites.utils import get_dict_field, get_dict_query_field, set_dict_field
@@ -241,21 +241,10 @@ class YouTubeApi:
         }
 
         merged_tags = None
-        course_slug = get_course_tag(videofile.video.website)
-
-        # Process tags if we have either existing tags or a course slug
-        if existing_tags or course_slug:
-            # parse_tags returns lowercased and stripped tags
-            all_tags = set(parse_tags(existing_tags or ""))
-
-            # Normalize and add course slug if provided and not empty
-            if course_slug and course_slug not in all_tags:
-                all_tags.add(course_slug)
-
-            # Sort alphabetically
-            merged_tags = ", ".join(sorted(all_tags))
-
-            request_body["snippet"]["tags"] = merged_tags
+        if existing_tags:
+            merged_tags = normalize_tags(existing_tags)
+            # YouTube takes a list of tags. The string is saved to Studio.
+            request_body["snippet"]["tags"] = parse_tags(merged_tags)
 
         with Reader(settings.AWS_STORAGE_BUCKET_NAME, videofile.s3_key) as s3_stream:
             request = self.client.videos().insert(
@@ -342,10 +331,7 @@ class YouTubeApi:
         if speakers:
             description = f"{description}\n\nSpeakers: {speakers}"
         youtube_id = get_dict_field(metadata, settings.YT_FIELD_ID)
-        course_slug = get_course_tag(resource.website)
-
-        # Get merged tags with course slug
-        merged_tags = get_tags_with_course(metadata, course_slug)
+        merged_tags = normalize_tags(get_dict_field(metadata, settings.YT_FIELD_TAGS))
 
         self.client.videos().update(
             part="snippet",
@@ -372,44 +358,6 @@ class YouTubeApi:
         # Save merged tags back to database only on success
         set_dict_field(metadata, settings.YT_FIELD_TAGS, merged_tags)
         resource.save()
-
-    def update_video_tags(self, youtube_id: str, tags: str):
-        """
-        Update only the tags for a YouTube video.
-
-        Args:
-            youtube_id (str): The YouTube video ID
-            tags (str): Comma-separated tags string
-
-        Returns:
-            dict: YouTube API response
-        """
-        # Get current video snippet to preserve other fields
-        video_response = (
-            self.client.videos().list(part="snippet", id=youtube_id).execute()
-        )
-
-        if not video_response.get("items"):
-            msg = f"Video {youtube_id} not found"
-            raise YouTubeUploadException(msg)
-
-        current_snippet = video_response["items"][0]["snippet"]
-
-        # Update only the tags field
-        current_snippet["tags"] = parse_tags(tags)
-
-        # Update the video with modified snippet
-        return (
-            self.client.videos()
-            .update(
-                part="snippet",
-                body={
-                    "id": youtube_id,
-                    "snippet": current_snippet,
-                },
-            )
-            .execute()
-        )
 
     @classmethod
     def get_all_video_captions(
