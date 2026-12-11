@@ -38,7 +38,7 @@ from websites.factories import (
     WebsiteFactory,
     WebsiteStarterFactory,
 )
-from websites.models import WebsiteContent, WebsiteStarter
+from websites.models import Website, WebsiteContent, WebsiteStarter
 from websites.serializers import (
     ExportWebsiteContentSerializer,
     ExportWebsiteSerializer,
@@ -47,6 +47,7 @@ from websites.serializers import (
     WebsiteContentDetailSerializer,
     WebsiteContentSerializer,
     WebsiteDetailSerializer,
+    WebsiteListSerializer,
     WebsiteMassBuildSerializer,
     WebsiteSerializer,
     WebsiteStarterDetailSerializer,
@@ -56,6 +57,7 @@ from websites.serializers import (
     WebsiteUrlSerializer,
 )
 from websites.site_config_api import SiteConfig
+from websites.views import sitemetadata_prefetch
 
 pytestmark = pytest.mark.django_db
 # pylint:disable=redefined-outer-name
@@ -164,6 +166,49 @@ def test_website_serializer(has_starter):
     assert serialized_data["title"] == website.title
     assert serialized_data["metadata"] == website.metadata
     assert "config" not in serialized_data
+
+
+def _prefetched(site):
+    """Reload a site with the sitemetadata prefetch the list serializer needs"""
+    return Website.objects.prefetch_related(sitemetadata_prefetch()).get(pk=site.pk)
+
+
+def test_website_list_serializer_course_info(ocw_site):
+    """
+    WebsiteListSerializer should surface the course number, term and year from
+    the sitemetadata content
+    """
+    content = ocw_site.websitecontent_set.get(type=CONTENT_TYPE_METADATA)
+    content.metadata["primary_course_number"] = "16.63J"
+    content.metadata["term"] = "Fall"
+    content.metadata["year"] = "2005"
+    content.save()
+    serialized_data = WebsiteListSerializer(instance=_prefetched(ocw_site)).data
+    assert serialized_data["course_number"] == "16.63J"
+    assert serialized_data["term"] == "Fall"
+    assert serialized_data["year"] == "2005"
+
+
+def test_website_list_serializer_course_info_missing():
+    """Course number, term and year are None for a site without sitemetadata"""
+    site = WebsiteFactory.create()
+    serialized_data = WebsiteListSerializer(instance=_prefetched(site)).data
+    assert serialized_data["course_number"] is None
+    assert serialized_data["term"] is None
+    assert serialized_data["year"] is None
+
+
+@pytest.mark.parametrize("metadata", [["a", "b"], "a string", 7])
+def test_website_list_serializer_course_info_non_dict_metadata(ocw_site, metadata):
+    """Metadata that isn't an object is treated as missing, not an error"""
+    content = ocw_site.websitecontent_set.get(type=CONTENT_TYPE_METADATA)
+    # metadata is a JSONField, so a non-object can reach the column by any route
+    # that skips the post_save signals, such as a queryset update
+    WebsiteContent.objects.filter(pk=content.pk).update(metadata=metadata)
+    serialized_data = WebsiteListSerializer(instance=_prefetched(ocw_site)).data
+    assert serialized_data["course_number"] is None
+    assert serialized_data["term"] is None
+    assert serialized_data["year"] is None
 
 
 @pytest.mark.parametrize("warnings", [[], ["error1", "error2"]])

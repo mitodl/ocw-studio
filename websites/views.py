@@ -81,8 +81,8 @@ from websites.serializers import (
     WebsiteContentDetailSerializer,
     WebsiteContentSerializer,
     WebsiteDetailSerializer,
+    WebsiteListSerializer,
     WebsiteMassBuildSerializer,
-    WebsiteSerializer,
     WebsiteStarterDetailSerializer,
     WebsiteStarterSerializer,
     WebsiteStatusSerializer,
@@ -97,6 +97,53 @@ from websites.utils import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def search_filtered(queryset, search: str):
+    """
+    Narrow a website queryset to those matching a typeahead search.
+
+    Matches on the title, name and short_id. Postgres text search behaves oddly
+    with periods but not with dashes, so a search holding one is tried dashed
+    as well.
+    """
+    search_filter = Q(search=SearchQuery(search)) | Q(search__icontains=search)
+    if "." in search:
+        search_filter = search_filter | Q(search=SearchQuery(search.replace(".", "-")))
+    return queryset.annotate(
+        search=SearchVector(
+            "name",
+            "title",
+            "short_id",
+        )
+    ).filter(search_filter)
+
+
+def url_path_filtered(queryset, query_params):
+    """
+    Narrow a website queryset to the sites whose url_path is exactly one of the
+    ``url_path`` query params, when any are given; blank ones are ignored.
+
+    This looks up known sites rather than searching, e.g. the courses a course
+    list holds, so the course picker can describe them.
+    """
+    url_paths = [url_path for url_path in query_params.getlist("url_path") if url_path]
+    return queryset.filter(url_path__in=url_paths) if url_paths else queryset
+
+
+def sitemetadata_prefetch() -> Prefetch:
+    """
+    Prefetch each site's sitemetadata content into ``sitemetadata_prefetched``.
+
+    WebsiteListSerializer reads the course number, term and year from that
+    attribute and never queries itself, so a listing costs one extra query rather
+    than one per site.
+    """
+    return Prefetch(
+        "websitecontent_set",
+        queryset=WebsiteContent.objects.filter(type=CONTENT_TYPE_METADATA),
+        to_attr="sitemetadata_prefetched",
+    )
 
 
 class WebsiteViewSet(
@@ -149,22 +196,11 @@ class WebsiteViewSet(
         if not self.request.user.is_superuser:
             queryset = queryset.exclude(name__in=settings.OCW_TEST_SITE_SLUGS)
 
-        if search is not None and search != "":
-            # search query param is used in react-select typeahead, and should
-            # match on the title, name, and short_id
-            search_filter = Q(search=SearchQuery(search)) | Q(search__icontains=search)
-            if "." in search:
-                # postgres text search behaves oddly with periods but not dashes
-                search_filter = search_filter | Q(
-                    search=SearchQuery(search.replace(".", "-"))
-                )
-            queryset = queryset.annotate(
-                search=SearchVector(
-                    "name",
-                    "title",
-                    "short_id",
-                )
-            ).filter(search_filter)
+        if search:
+            # search query param is used in react-select typeahead
+            queryset = search_filtered(queryset, search)
+
+        queryset = url_path_filtered(queryset, self.request.query_params)
 
         if resourcetype is not None:
             queryset = queryset.filter(metadata__resourcetype=resourcetype)
@@ -179,11 +215,16 @@ class WebsiteViewSet(
             else:
                 queryset = queryset.exclude(published_filter)
 
-        return queryset.select_related("starter").order_by(ordering)
+        queryset = queryset.select_related("starter")
+        if self.action == "list":
+            # only WebsiteListSerializer reads the metadata, so the single-object
+            # actions needn't pay for the extra query
+            queryset = queryset.prefetch_related(sitemetadata_prefetch())
+        return queryset.order_by(ordering)
 
     def get_serializer_class(self):
         if self.action == "list":
-            return WebsiteSerializer
+            return WebsiteListSerializer
         elif self.action == "create":
             return WebsiteWriteSerializer
         elif self.action == "retrieve" and _parse_bool(

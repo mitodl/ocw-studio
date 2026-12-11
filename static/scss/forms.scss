@@ -58,3 +58,21 @@ form input[type="file"] {
 .expandable-section-title {
   font-size: 1.25rem;
 }
+
+// Secondary text shown with a course title in the course picker, under it in
+// the dropdown and after it on the chips (the course's number, term and year). It deliberately inherits the surrounding text
+// colour rather than using a fixed grey, so it stays legible on react-select's
+// highlighted option backgrounds (light blue when focused, solid blue with
+// white text when selected).
+.course-option-subtitle {
+  font-size: 0.85em;
+  opacity: 0.75;
+}
+
+// react-select draws the selected option as white text on blue, which is
+// already below 4.5:1, so dimming the details there would leave them fainter
+// than the title. Show them at full strength instead.
+// stylelint-disable-next-line selector-class-pattern -- react-select's class names
+.course-picker__option--is-selected .course-option-subtitle {
+  opacity: 1;
+}

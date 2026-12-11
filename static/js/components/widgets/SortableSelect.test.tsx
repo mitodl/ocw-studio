@@ -124,6 +124,21 @@ describe("SortableSelect", () => {
     expect(isOptionDisabled).toHaveBeenCalled()
   })
 
+  it("should pass getOptionLabel down to the SelectField", async () => {
+    const getOptionLabel = jest.fn((option: Option) => option.label)
+    renderSortableSelect({ getOptionLabel })
+
+    const selectInput = document.querySelector(
+      ".form-input input[id^='react-select']",
+    ) as HTMLElement
+
+    await userEvent.setup().click(selectInput)
+
+    await waitFor(() => {
+      expect(getOptionLabel).toHaveBeenCalledWith(options[0])
+    })
+  })
+
   it("should render sortable items for the current value", async () => {
     const value: SortableItem[] = options.slice(0, 3).map((option) => ({
       id: option.value,
@@ -137,6 +152,16 @@ describe("SortableSelect", () => {
         expect(screen.getByText(item.title)).toBeInTheDocument()
       })
     })
+  })
+
+  it("should render each sortable item's subtitle", async () => {
+    const value: SortableItem[] = [
+      { id: options[0].value, title: options[0].label, subtitle: "16.63J" },
+    ]
+
+    renderSortableSelect({ value })
+
+    expect(await screen.findByText("16.63J")).toBeInTheDocument()
   })
 
   it("should allow adding another element", async () => {

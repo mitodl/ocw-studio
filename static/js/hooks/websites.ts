@@ -1,5 +1,5 @@
 import { useRequest } from "redux-query-react"
-import { uniqBy } from "ramda"
+import { splitEvery, uniqBy } from "ramda"
 
 import { Additional, Option } from "../components/widgets/SelectField"
 import { useWebsite } from "../context/Website"
@@ -11,7 +11,7 @@ import { useSelector } from "react-redux"
 import { getWebsiteContentDetailCursor } from "../selectors/websites"
 import { Website, WebsiteContent } from "../types/websites"
 import { useCallback, useEffect, useState } from "react"
-import { siteApiListingUrl } from "../lib/urls"
+import { siteApi, siteApiListingUrl } from "../lib/urls"
 import { debouncedFetch } from "../lib/api/util"
 import { QueryState } from "redux-query"
 import { LoadOptions } from "react-select-async-paginate"
@@ -21,6 +21,11 @@ import { LoadOptions } from "react-select-async-paginate"
  */
 export interface WebsiteOption extends Option {
   shortId: string
+  // course number / term / year, used to disambiguate same-titled courses in
+  // pickers
+  courseNumber?: string | null
+  term?: string | null
+  year?: string | null
 }
 
 /**
@@ -72,8 +77,44 @@ export const formatWebsiteOptions = (
   websites.map((website) => ({
     label: website.title,
     shortId: website.short_id,
+    courseNumber: website.course_number,
+    term: website.term,
+    year: website.year,
     value: website[valueField],
   }))
+
+// How many url_paths to look up per request: the listing returns at most 100
+// sites a page, and fewer paths keep the request URL comfortably short.
+const URL_PATH_LOOKUP_BATCH_SIZE = 50
+
+/**
+ * Fetch the websites whose url_path is exactly one of `urlPaths`, as select
+ * options keyed by url_path.
+ *
+ * Unlike the typeahead search, this finds known sites wherever they would fall
+ * in the search results, e.g. the courses a course list already holds.
+ */
+export async function fetchWebsiteOptionsByUrlPath(
+  urlPaths: string[],
+): Promise<WebsiteOption[]> {
+  const batches = await Promise.all(
+    splitEvery(URL_PATH_LOOKUP_BATCH_SIZE, urlPaths).map(async (batch) => {
+      // repeated url_path params, which the url-assembler can't produce
+      // without changing how every URL renders its arrays
+      const params = new URLSearchParams({ limit: String(batch.length) })
+      batch.forEach((urlPath) => params.append("url_path", urlPath))
+      const response = await fetch(`${siteApi.toString()}?${params}`, {
+        credentials: "include",
+      })
+      if (!response.ok) {
+        throw new Error(`Website lookup failed with status ${response.status}`)
+      }
+      const json: WebsiteListingResponse = await response.json()
+      return formatWebsiteOptions(json.results, "url_path")
+    }),
+  )
+  return batches.flat()
+}
 
 interface ReturnProps {
   options: WebsiteOption[]

@@ -7,10 +7,13 @@ interface Props<T> {
   id: string
   deleteItem: (item: T) => void
   title: string
+  // optional secondary text shown after the title (e.g. a course's number,
+  // term and year)
+  subtitle?: string
 }
 
 export default function SortableItem<T>(props: Props<T>): JSX.Element {
-  const { item, deleteItem, id, title } = props
+  const { item, deleteItem, id, title, subtitle } = props
 
   const { attributes, listeners, setNodeRef, transform, transition } =
     useSortable({
@@ -36,7 +39,17 @@ export default function SortableItem<T>(props: Props<T>): JSX.Element {
       {...listeners}
     >
       <span className="material-icons">drag_indicator</span>
-      <div className="title">{title}</div>
+      <div className="title">
+        {title}
+        {subtitle ? (
+          <>
+            {/* the margin only separates them visually; without this the
+                accessible name runs the two together ("TitleSubtitle") */}
+            <span className="sr-only">, </span>
+            <span className="course-option-subtitle ml-2">{subtitle}</span>
+          </>
+        ) : null}
+      </div>
       <span
         className="material-icons ml-auto gray-button hover"
         onClick={deleteItemCB}
