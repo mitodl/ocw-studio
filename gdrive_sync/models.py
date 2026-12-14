@@ -119,9 +119,13 @@ class DriveFile(TimestampedModel):
         if self.resource is None:
             return []
 
-        website = self.website
-        resource_id = self.resource.text_id
+        return self.get_resource_dependencies(self.website, self.resource.text_id)
 
+    @staticmethod
+    def get_resource_dependencies(
+        website: Website, resource_text_id: str
+    ) -> list[WebsiteContent]:
+        """Find resource references in configured fields across sites."""
         filters = []
 
         for is_website_config, config_item in WebsiteStarter.iter_all_config_items(
@@ -131,7 +135,9 @@ class DriveFile(TimestampedModel):
                 only_cross_site=not is_website_config
             ):
                 field = config_field.field
-                field_q = resource_reference_field_filter(field, resource_id, website)
+                field_q = resource_reference_field_filter(
+                    field, resource_text_id, website
+                )
 
                 if field_q is None:
                     continue

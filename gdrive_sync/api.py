@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 from boto3.s3.transfer import TransferConfig
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
 from django.utils.text import slugify
 from google.oauth2.service_account import (  # pylint:disable=no-name-in-module
     Credentials as ServiceAccountCredentials,
@@ -737,13 +736,16 @@ def rename_file(obj_text_id, obj_new_filename):
     df_path[-1] = new_filename
     new_key = "/".join(df_path)
     # check if an object with the new filename already exists in this course
-    existing_obj = WebsiteContent.objects.filter(Q(website=site) & Q(file=new_key))
-    if existing_obj:
-        old_obj = existing_obj.first()
-        if old_obj == obj:
+    destination = WebsiteContent.objects.filter(website=site, file=new_key).first()
+    if destination:
+        if destination == obj:
             msg = "New filename is the same as the existing filename."
             raise ValueError(msg)
-        dependencies = old_obj.get_content_dependencies()
+        dependencies = list(destination.referencing_content.all())
+        if not dependencies:
+            dependencies = DriveFile.get_resource_dependencies(
+                site, destination.text_id
+            )
         if dependencies:
             raise ValueError(
                 "Not renaming file due to dependencies in existing content: "
@@ -751,7 +753,7 @@ def rename_file(obj_text_id, obj_new_filename):
             )
 
         log.info("Found existing file with same name. Overwriting it.")
-        old_obj.delete()
+        destination.delete()
         backend = get_sync_backend(site)
         backend.sync_all_content_to_backend()
 

@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from botocore.exceptions import ClientError
@@ -30,6 +31,7 @@ from gdrive_sync.conftest import (
     LIST_VIDEO_RESPONSES,
     all_starters_items_fields,
     generate_related_content_data,
+    setup_s3_test_file_bucket,
 )
 from gdrive_sync.constants import (
     DRIVE_FILE_FIELDS,
@@ -45,8 +47,10 @@ from main.s3_utils import get_boto3_resource
 from users.factories import UserFactory
 from videos.constants import VideoJobStatus, VideoStatus
 from videos.factories import VideoFactory, VideoJobFactory
+from websites.api import sync_website_content_references
 from websites.constants import (
     CONTENT_FILENAMES_FORBIDDEN,
+    CONTENT_TYPE_PAGE,
     CONTENT_TYPE_RESOURCE,
     RESOURCE_TYPE_DOCUMENT,
     RESOURCE_TYPE_IMAGE,
@@ -61,6 +65,7 @@ from websites.factories import (
     site_config_with_resource_languages,
 )
 from websites.models import WebsiteContent
+from websites.site_config_api import SiteConfig
 
 pytestmark = pytest.mark.django_db
 # pylint:disable=redefined-outer-name, too-many-arguments, unused-argument, protected-access
@@ -1049,21 +1054,123 @@ def test_gdrive_stream_reader(mocker, mock_service, chunk_size):
         assert bytes_read == b"".join(expected_bytes[i : i + chunk_size])
 
 
-def test_rename_file(mocker, settings):
-    """rename_file should update the WebsiteContent and DriveFile objects with a new file path"""
-    content = WebsiteContentFactory.create(
-        file="test/path/old_name.pdf", text_id="abc-123"
+@pytest.fixture
+def rename_setup(settings, ocw_course_config, mocker):
+    """Create the source PDF and isolate S3 and Git sync"""
+    settings.ENVIRONMENT = "test"
+    settings.AWS_STORAGE_BUCKET_NAME = "test-bucket"
+    source = WebsiteContentFactory.create(
+        website__starter__config=ocw_course_config,
+        type=CONTENT_TYPE_RESOURCE,
+        file="test/path/old_name.pdf",
+        filename="old_name_pdf",
     )
     drive_file = DriveFileFactory.create(
-        website=content.website, s3_key="test/path/old_name.pdf", resource=content
+        website=source.website, resource=source, s3_key=source.file.name
     )
-    mocker.patch("main.s3_utils.boto3")
-    settings.AWS_STORAGE_BUCKET_NAME = "test-bucket"
-    rename_file("abc-123", "new_name.pdf")
-    content.refresh_from_db()
+    backend = mocker.patch.object(api, "get_sync_backend")
+    with mock_aws():
+        bucket = setup_s3_test_file_bucket(settings, drive_file.s3_key)
+        yield drive_file, bucket, backend
+
+
+@pytest.fixture(params=[True, False], ids=["with_drive_file", "without_drive_file"])
+def rename_destination(rename_setup, request):
+    """Occupy the new key with a distinct resource and different bytes"""
+    drive_file, bucket, _ = rename_setup
+    site = drive_file.website
+    key = "test/path/new_name.pdf"
+    destination = WebsiteContentFactory.create(
+        website=site, type=CONTENT_TYPE_RESOURCE, file=key
+    )
+    if request.param:
+        DriveFileFactory.create(website=site, resource=destination, s3_key=key)
+    bucket.put_object(Key=key, Body=b"destination")
+    return destination
+
+
+def _page_linking_to(resource):
+    site = resource.website
+    page = SiteConfig(site.starter.config).find_item_by_name(CONTENT_TYPE_PAGE)
+    body = next(field for field in page.fields if field["name"] == "body")
+    data = generate_related_content_data(site.starter, body, resource.text_id, site)
+    return WebsiteContentFactory.create(website=site, type=page.name, **data)
+
+
+def _video_using_transcript(resource):
+    site = resource.website
+    video = create_video_resource(site, "lecture_mp4", transcripts=[resource.text_id])
+    sync_website_content_references(video)
+    return video
+
+
+def _bucket_contents(bucket):
+    return {obj.key: obj.get()["Body"].read() for obj in bucket.objects.all()}
+
+
+def _rename_and_check_move(drive_file, bucket):
+    source = drive_file.resource
+    original = bucket.Object(drive_file.s3_key).get()["Body"].read()
+    rename_file(source.text_id, "new_name.pdf")
+
+    source.refresh_from_db()
     drive_file.refresh_from_db()
-    assert content.file == "test/path/new_name.pdf"
-    assert drive_file.s3_key == "test/path/new_name.pdf"
+    assert source.deleted is None
+    assert drive_file.resource_id == source.pk
+    assert source.file.name == drive_file.s3_key == "test/path/new_name.pdf"
+    assert source.filename == "new_name"
+    assert _bucket_contents(bucket) == {drive_file.s3_key: original}
+
+
+def _assert_rename_rejected(rename_setup, destination, message):
+    drive_file, bucket, backend = rename_setup
+    files = WebsiteContent.objects.filter(
+        pk__in=[drive_file.resource_id, destination.pk]
+    ).values("pk", "file", "filename", "drivefile__pk", "drivefile__s3_key")
+    records = list(files.order_by("pk"))
+    contents = _bucket_contents(bucket)
+
+    with pytest.raises(ValueError, match=message) as exc:
+        rename_file(drive_file.resource.text_id, Path(destination.file.name).name)
+
+    assert list(files.order_by("pk")) == records
+    assert _bucket_contents(bucket) == contents
+    backend.assert_not_called()
+    return str(exc.value)
+
+
+def test_rename_file(rename_setup):
+    """An unused filename requires no full site sync."""
+    drive_file, bucket, backend = rename_setup
+    _rename_and_check_move(drive_file, bucket)
+    backend.assert_not_called()
+
+
+def test_rename_file_same_name(rename_setup):
+    """The source cannot overwrite itself"""
+    drive_file, _, _ = rename_setup
+    message = "New filename is the same as the existing filename"
+    _assert_rename_rejected(rename_setup, drive_file.resource, message)
+
+
+def test_rename_file_overwrites_unused_destination(rename_setup, rename_destination):
+    """A page linking to the source does not block replacement of the destination"""
+    drive_file, bucket, backend = rename_setup
+    _page_linking_to(drive_file.resource)
+    _rename_and_check_move(drive_file, bucket)
+    assert WebsiteContent.deleted_objects.filter(pk=rename_destination.pk).exists()
+    backend.assert_called_once_with(drive_file.website)
+    backend.return_value.sync_all_content_to_backend.assert_called_once_with()
+
+
+@pytest.mark.parametrize("link_to", [_page_linking_to, _video_using_transcript])
+def test_rename_file_in_use(rename_setup, rename_destination, link_to):
+    """Reject a referenced destination before changing either file"""
+    referrer = link_to(rename_destination)
+    error = _assert_rename_rejected(
+        rename_setup, rename_destination, "Not renaming file due to dependencies"
+    )
+    assert referrer.text_id in error
 
 
 @pytest.mark.parametrize("deleted_drive_files_count", [0, 5, 10])
