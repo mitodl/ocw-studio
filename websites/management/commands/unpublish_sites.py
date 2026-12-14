@@ -3,17 +3,18 @@
 import json
 
 from django.conf import settings
+from django.core.management import CommandError
 from django.db.models import Q
 
 from content_sync import api
 from content_sync.constants import VERSION_LIVE
+from content_sync.management.utils import get_commit_user
 from content_sync.tasks import (
     remove_website_in_root_website,
     rerun_unpublished_removal,
     update_mass_build_pipelines_on_publish,
 )
 from main.management.commands.filter import WebsiteFilterCommand
-from users.models import User
 from websites.constants import (
     CONTENT_TYPE_COURSE_LIST,
     CONTENT_TYPE_PAGE,
@@ -30,25 +31,26 @@ class Command(WebsiteFilterCommand):
     help = __doc__
 
     def add_arguments(self, parser):
+        """Require the active Studio user's email address."""
         super().add_arguments(parser)
 
         parser.add_argument(
             "--user",
             dest="user",
-            help="Email address of user that will unpublish courses",
+            help="Email address of the active Studio user unpublishing courses",
             required=True,
         )
 
     def handle(self, *args, **options):
+        """Unpublish selected courses that have no dependencies."""
         super().handle(*args, **options)
         if not self.filter_list:
             self.stderr.write("Please provide a list of course ids to unpublish.")
             return
-        user_id = User.objects.filter(email__exact=options["user"]).first()
-        if not user_id:
-            self.stderr.write(
-                "Please provide a valid email address for an existing user to unpublish courses."  # noqa: E501
-            )
+        try:
+            commit_user = get_commit_user(options["user"])
+        except CommandError as exc:
+            self.stderr.write(str(exc))
             return
         websites = self.filter_websites(websites=Website.objects.all())
         unpublished_count = 0
@@ -117,10 +119,10 @@ class Command(WebsiteFilterCommand):
                 unpublished_names.append(website.name)
                 Website.objects.filter(pk=website.pk).update(
                     unpublish_status=PUBLISH_STATUS_NOT_STARTED,
-                    last_unpublished_by=user_id,
+                    last_unpublished_by=commit_user,
                 )
                 api.pause_live_site_pipelines(website)
-                remove_website_in_root_website(website)
+                remove_website_in_root_website(website, commit_user=commit_user)
                 update_mass_build_pipelines_on_publish.delay(
                     version=VERSION_LIVE, website_pk=website.pk, both_versions=True
                 )
