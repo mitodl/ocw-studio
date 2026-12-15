@@ -46,21 +46,13 @@ class BaseSyncBackend(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def merge_backend_draft(self):  # pragma: no cover
-        """
-        Called to create a draft site in the backend.
-
-        An example would be merging the latest commits into a VCS' preview branch.
-        """  # noqa: D401
+    def merge_backend_draft(self, **sync_kwargs):  # pragma: no cover
+        """Sync with the supplied options and merge into the preview branch."""
         ...
 
     @abc.abstractmethod
-    def merge_backend_live(self):  # pragma: no cover
-        """
-        Called to create a live site in the backend.
-
-        An example would be merging the latest commits into a VCS' release branch.
-        """  # noqa: D401
+    def merge_backend_live(self, **sync_kwargs):  # pragma: no cover
+        """Sync with the supplied options and merge into preview and release."""
         ...
 
     # NOTE: these next two could perform the same operations if the backing service

@@ -405,11 +405,11 @@ def test_publish_website(  # pylint:disable=redefined-outer-name,too-many-argume
         trigger_pipeline=trigger,
     )
     mock_api_funcs.mock_get_backend.assert_called_once_with(website)
-    backend.sync_all_content_to_backend.assert_called_once()
+    backend.sync_all_content_to_backend.assert_called_once_with()
     if version == VERSION_DRAFT:
-        backend.merge_backend_draft.assert_called_once()
+        backend.merge_backend_draft.assert_called_once_with()
     else:
-        backend.merge_backend_live.assert_called_once()
+        backend.merge_backend_live.assert_called_once_with()
     website.refresh_from_db()
     if trigger:
         mock_api_funcs.mock_get_pipeline.assert_called_once_with(

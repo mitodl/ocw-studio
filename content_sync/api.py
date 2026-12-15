@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytz
 from django.conf import settings
+from django.db.models import Exists, F
 from django.utils.module_loading import import_string
 from mitol.common.utils import now_in_utc
 from requests import HTTPError
@@ -24,6 +25,8 @@ from websites.models import Website, WebsiteContent
 if TYPE_CHECKING:
     from content_sync.backends.base import BaseSyncBackend
     from content_sync.pipelines.base import BasePipeline
+    from users.models import User
+    from websites.models import WebsiteContentQuerySet
 
 log = logging.getLogger()
 
@@ -225,29 +228,43 @@ def sync_github_website_starters(
     tasks.sync_github_site_configs.delay(url, files, **kwargs)
 
 
-def publish_website(  # pylint: disable=too-many-arguments
+def _run_prepublish_actions(website: Website, version: str, commit_user: User | None):
+    """Only the root listing action needs the Git identity."""
+    for path in settings.PREPUBLISH_ACTIONS:
+        action = import_string(path)
+        if commit_user is not None and action is tasks.update_website_in_root_website:
+            action(website, version=version, commit_user=commit_user)
+        else:
+            action(website, version=version)
+
+
+def publish_website(  # pylint: disable=too-many-arguments  # noqa: PLR0913
     name: str,
     version: str,
     pipeline_api: object | None = None,
     *,
     prepublish: bool | None = True,
     trigger_pipeline: bool | None = True,
+    commit_user: User | None = None,
+    query_set: WebsiteContentQuerySet | None = None,
 ):
-    """Publish a live or draft version of a website"""
+    """Publish a draft or live site with the same identity and scope on both syncs."""
     update_kwargs = {}
     try:
         website = Website.objects.get(name=name)
         if prepublish:
-            for action in settings.PREPUBLISH_ACTIONS:
-                import_string(action)(website, version=version)
+            _run_prepublish_actions(website, version, commit_user)
         backend = get_sync_backend(website)
-        backend.sync_all_content_to_backend()
+        sync_kwargs = {"commit_user": commit_user} if commit_user is not None else {}
+        if query_set is not None:
+            sync_kwargs["query_set"] = query_set
+        backend.sync_all_content_to_backend(**sync_kwargs)
         if version == VERSION_DRAFT:
             update_kwargs["draft_publish_date"] = now_in_utc()
-            backend.merge_backend_draft()
+            backend.merge_backend_draft(**sync_kwargs)
         else:
             update_kwargs["publish_date"] = now_in_utc()
-            backend.merge_backend_live()
+            backend.merge_backend_live(**sync_kwargs)
 
         if trigger_pipeline and settings.CONTENT_SYNC_PIPELINE_BACKEND:
             pipeline = get_site_pipeline(website, api=pipeline_api)
@@ -279,12 +296,19 @@ def publish_website(  # pylint: disable=too-many-arguments
                     theme_pipeline.check_online_site_job_resources(theme_pipeline_name)
                     theme_pipeline.trigger_pipeline_build(theme_pipeline_name)
 
-        # Need to update additional fields
+        # Publishing a single root listing can leave other edits unsynced.
+        has_unpublished = query_set is not None and Exists(
+            ContentSyncState.objects.filter(content__website=website).exclude(
+                current_checksum=F("synced_checksum"),
+                synced_checksum__isnull=False,
+                content__deleted__isnull=True,
+            )
+        )
         update_kwargs = {
             **update_kwargs,
             f"{version}_publish_status": PUBLISH_STATUS_NOT_STARTED,
             f"{version}_publish_status_updated_on": now_in_utc(),
-            f"has_unpublished_{version}": False,
+            f"has_unpublished_{version}": has_unpublished,
         }
     except:  # pylint:disable=bare-except
         update_kwargs = {

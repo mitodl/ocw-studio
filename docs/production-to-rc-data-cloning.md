@@ -143,10 +143,10 @@ Reset all sync states to ensure complete synchronization:
 
 ### 3.2 Mass Publish (Excluding ocw-www)
 
-Publish all websites except `ocw-www`:
+Publish the draft version of each eligible website except `ocw-www`. When Git sync is configured, `--user` is required for both `draft` and `live`. Replace `someone@example.com` with the email address of your active Studio account on RC.
 
 ```bash
-./manage.py mass_publish --exclude ocw-www
+./manage.py mass_publish draft --exclude ocw-www --user someone@example.com
 ```
 
 **Note:** This process can take a long time as it publishes every website to GitHub.

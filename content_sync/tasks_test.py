@@ -19,7 +19,11 @@ from requests import HTTPError
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import Timeout
 
-from content_sync import tasks
+from content_sync import api, tasks
+from content_sync.apis.github import GithubApiWrapper
+from content_sync.apis.gitlab import GitlabApiWrapper
+from content_sync.backends.github import GithubBackend
+from content_sync.backends.gitlab import GitlabBackend
 from content_sync.constants import VERSION_DRAFT, VERSION_LIVE, WEBSITE_LISTING_DIRPATH
 from content_sync.factories import ContentSyncStateFactory
 from content_sync.pipelines.base import (
@@ -782,7 +786,7 @@ def test_upsert_website_pipeline_batch_with_extra_themes(
 
 @pytest.mark.parametrize("prepublish", [True, False])
 @pytest.mark.parametrize("version", [VERSION_DRAFT, VERSION_LIVE])
-@pytest.mark.parametrize(("chunk_size", "chunks"), [[3, 1], [2, 2]])  # noqa: PT007
+@pytest.mark.parametrize(("chunk_size", "commit_user_id"), [(3, None), (2, 123)])
 @pytest.mark.parametrize("has_mass_build", [True, False])
 @pytest.mark.parametrize("no_mass_build", [True, False])
 @pytest.mark.parametrize("sync_with_delete", [True, False])
@@ -792,13 +796,13 @@ def test_publish_websites(  # pylint:disable=unused-argument,too-many-arguments 
     api_mock,
     version,
     chunk_size,
-    chunks,
+    commit_user_id,
     prepublish,
     has_mass_build,
     no_mass_build,
     sync_with_delete,
 ):
-    """publish_websites calls upsert_pipeline_batch with correct arguments"""
+    """Every publish batch receives the same commit user ID and pipeline options."""
     websites = WebsiteFactory.create_batch(3)
     website_names = sorted([website.name for website in websites])
     mock_batch = mocker.patch("content_sync.tasks.publish_website_batch.s")
@@ -816,20 +820,18 @@ def test_publish_websites(  # pylint:disable=unused-argument,too-many-arguments 
             prepublish=prepublish,
             no_mass_build=no_mass_build,
             sync_with_delete=sync_with_delete,
+            commit_user_id=commit_user_id,
         )
-    mock_batch.assert_any_call(
-        website_names[0:chunk_size],
-        version,
-        prepublish=prepublish,
-        trigger_pipeline=trigger_pipeline,
-    )
-    if chunks > 1:
-        mock_batch.assert_any_call(
-            website_names[chunk_size:],
+    assert mock_batch.call_args_list == [
+        mocker.call(
+            website_names[start : start + chunk_size],
             version,
             prepublish=prepublish,
             trigger_pipeline=trigger_pipeline,
+            commit_user_id=commit_user_id,
         )
+        for start in range(0, len(website_names), chunk_size)
+    ]
     if not trigger_pipeline:
         mock_mass_build.assert_called_once_with(
             version, sync_with_delete=sync_with_delete
@@ -841,17 +843,23 @@ def test_publish_websites(  # pylint:disable=unused-argument,too-many-arguments 
 @pytest.mark.parametrize("prepublish", [True, False])
 @pytest.mark.parametrize("trigger", [True, False])
 @pytest.mark.parametrize("version", [VERSION_DRAFT, VERSION_LIVE])
-def test_publish_website_batch(mocker, version, prepublish, trigger):
+@pytest.mark.parametrize("with_user", [True, False])
+def test_publish_website_batch(mocker, version, prepublish, trigger, with_user):
     """publish_website_batch should make the expected function calls"""
     mock_import_string = mocker.patch("content_sync.tasks.import_string")
     mock_publish_website = mocker.patch("content_sync.api.publish_website")
     mock_throttle = mocker.patch("content_sync.tasks.api.throttle_git_backend_calls")
     website_names = sorted([website.name for website in WebsiteFactory.create_batch(3)])
+    user = UserFactory.create() if with_user else None
     expected_api = (
         mock_import_string.return_value.get_api.return_value if trigger else None
     )
     tasks.publish_website_batch(
-        website_names, version, prepublish=prepublish, trigger_pipeline=trigger
+        website_names,
+        version,
+        prepublish=prepublish,
+        trigger_pipeline=trigger,
+        commit_user_id=user.pk if user else None,
     )
     for name in website_names:
         mock_publish_website.assert_any_call(
@@ -860,11 +868,209 @@ def test_publish_website_batch(mocker, version, prepublish, trigger):
             pipeline_api=expected_api,
             prepublish=prepublish,
             trigger_pipeline=trigger,
+            commit_user=user,
         )
     assert mock_throttle.call_count == len(website_names)
     assert mock_import_string.call_count == (
         len(website_names) + 1 if trigger else len(website_names)
     )
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_publish_website_batch_invalid_commit_user(api_mock, missing):
+    """Reject a deleted or inactive commit user before publishing any sites."""
+    user = UserFactory.create(is_active=False)
+    user_id = user.pk
+    if missing:
+        user.delete()
+
+    with pytest.raises(User.DoesNotExist):
+        tasks.publish_website_batch(["course"], VERSION_LIVE, commit_user_id=user_id)
+
+    api_mock.publish_website.assert_not_called()
+
+
+@fixture(params=[GithubBackend, GitlabBackend])
+def publish_git(request, mocker, settings):
+    """Run the real backend sync and merge methods against mocked Git services."""
+    backend = request.param
+    settings.CONTENT_SYNC_BACKEND = f"{backend.__module__}.{backend.__name__}"
+    settings.CONTENT_SYNC_PIPELINE_BACKEND = None
+    settings.PREPUBLISH_ACTIONS = []
+    mocker.patch("content_sync.api.throttle_git_backend_calls")
+    if backend is GithubBackend:
+        mocker.patch("content_sync.apis.github.get_token")
+        github = mocker.patch("content_sync.apis.github.Github").return_value
+        repo = github.get_organization.return_value.get_repo.return_value
+        commit = repo.create_git_commit
+        wrapper = GithubApiWrapper
+    else:
+        settings.GIT_API_URL = "https://gitlab.example.com"
+        gitlab = mocker.patch("content_sync.apis.gitlab._gitlab_client").return_value
+        repo = gitlab.projects.get.return_value
+        repo.repository_tree.return_value = []
+        commit = repo.commits.create
+        wrapper = GitlabApiWrapper
+    return SimpleNamespace(
+        backend=backend,
+        commit=commit,
+        merge=mocker.patch.object(wrapper, "merge_branches", autospec=True),
+    )
+
+
+def _assert_publish_commits(publish_git, name, email):
+    """Check the identity sent to the provider for both content commits."""
+    assert publish_git.commit.call_count == 2
+    for call in publish_git.commit.call_args_list:
+        if publish_git.backend is GithubBackend:
+            for field in ("author", "committer"):
+                assert call.kwargs[field]._identity == {"name": name, "email": email}  # noqa: SLF001
+        else:
+            commit = call.args[0]
+            assert (commit["author_name"], commit["author_email"]) == (name, email)
+
+
+@pytest.mark.parametrize("version", [VERSION_DRAFT, VERSION_LIVE])
+@pytest.mark.parametrize("anonymous", [True, False])
+@pytest.mark.parametrize("with_user", [True, False])
+def test_publish_commit_identity(publish_git, settings, version, anonymous, with_user):
+    """Both syncs use the specified commit user or default to the editor."""
+    settings.FEATURES = {**settings.FEATURES, features.GIT_ANONYMOUS_COMMITS: anonymous}
+    user = UserFactory.create() if with_user else None
+    editor = UserFactory.create()
+    site = WebsiteFactory.create()
+    page = WebsiteContentFactory.create(
+        website=site, is_page_content=True, owner=site.owner, updated_by=editor
+    )
+
+    def edit_during_first_commit(*_args, **_kwargs):
+        if publish_git.commit.call_count == 1:
+            page.title = "An edit made while publishing"
+            page.save(update_fields=["title"])
+        return publish_git.commit.return_value
+
+    publish_git.commit.side_effect = edit_during_first_commit
+    if with_user:
+        assert tasks.publish_website_batch(
+            [site.name], version, trigger_pipeline=False, commit_user_id=user.pk
+        )
+    else:
+        api.trigger_publish(site.name, version)
+
+    author = user or editor
+    _assert_publish_commits(
+        publish_git,
+        f"user_{author.pk}" if anonymous else author.name,
+        settings.GIT_DEFAULT_USER_EMAIL if anonymous else author.email,
+    )
+    page.refresh_from_db()
+    assert page.content_sync_state.is_synced
+    assert (page.owner, page.updated_by) == (site.owner, editor)
+
+
+@fixture
+def prepublish_transcripts(publish_git, settings, mocker):
+    """Run the listing action alongside a second configured action."""
+    settings.PREPUBLISH_ACTIONS = [
+        "content_sync.tasks.update_website_in_root_website",
+        "videos.tasks.update_transcripts_for_website",
+    ]
+    return mocker.patch("videos.tasks.update_transcripts_for_website")
+
+
+@pytest.mark.parametrize("with_user", [False, True])
+@pytest.mark.parametrize("with_edit", [False, True])
+def test_root_prepublish_edits(
+    prepublish_transcripts, settings, mocker, with_user, with_edit
+):
+    """Only a full root publish includes edits made by another prepublish action."""
+    root = WebsiteFactory.create(name=settings.ROOT_WEBSITE_NAME)
+    site = WebsiteFactory.create()
+    WebsiteContentFactory.create(website=site, type="sitemetadata")
+
+    def update_transcripts(website, **_kwargs):
+        if website == root:
+            listing = WebsiteContent.objects.get(website=root, filename=site.short_id)
+            assert listing.content_sync_state.is_synced
+            if with_edit:
+                WebsiteContentFactory.create(
+                    website=root, is_page_content=True, filename="other"
+                )
+
+    prepublish_transcripts.side_effect = update_transcripts
+    if with_user:
+        api.publish_website(site.name, VERSION_DRAFT, commit_user=UserFactory.create())
+    else:
+        api.trigger_publish(site.name, VERSION_DRAFT)
+
+    assert prepublish_transcripts.call_args_list == [
+        mocker.call(root, version=VERSION_DRAFT),
+        mocker.call(site, version=VERSION_DRAFT),
+    ]
+    root.refresh_from_db()
+    assert root.has_unpublished_draft is (with_user and with_edit)
+    if with_edit:
+        other = WebsiteContent.objects.get(website=root, filename="other")
+        assert other.content_sync_state.is_synced == (not with_user)
+
+
+@pytest.mark.parametrize("version", [VERSION_DRAFT, VERSION_LIVE])
+@pytest.mark.parametrize("root_has_unpublished", [True, False])
+def test_prepublish_root_listing(
+    publish_git, settings, prepublish_transcripts, version, root_has_unpublished
+):
+    """Only the selected listing syncs, even if publishing also merges the root."""
+    settings.FEATURES = {**settings.FEATURES, features.GIT_ANONYMOUS_COMMITS: False}
+    user = UserFactory.create()
+    editor = UserFactory.create()
+    site = WebsiteFactory.create()
+    WebsiteContentFactory.create(website=site, type="sitemetadata")
+    root = WebsiteFactory.create(name=settings.ROOT_WEBSITE_NAME)
+    listing = WebsiteContentFactory.create(
+        website=root,
+        type="website",
+        is_page_content=True,
+        dirpath=WEBSITE_LISTING_DIRPATH,
+        filename=site.short_id,
+        owner=root.owner,
+        updated_by=editor,
+    )
+    pending = WebsiteContentFactory.create(
+        website=root, is_page_content=True, updated_by=editor
+    )
+    # Pending sync states can exist even when Studio allows the root to publish.
+    Website.objects.filter(pk=root.pk).update(
+        **{f"has_unpublished_{version}": root_has_unpublished}
+    )
+
+    assert tasks.publish_website_batch(
+        [site.name],
+        version,
+        prepublish=True,
+        trigger_pipeline=False,
+        commit_user_id=user.pk,
+    )
+
+    published_sites = [site] if root_has_unpublished else [root, site]
+    assert prepublish_transcripts.call_count == len(published_sites)
+    for published_site in published_sites:
+        prepublish_transcripts.assert_any_call(published_site, version=version)
+    _assert_publish_commits(publish_git, user.name, user.email)
+    listing.refresh_from_db()
+    assert listing.title == site.title
+    assert listing.content_sync_state.is_synced
+    assert (listing.owner, listing.updated_by) == (root.owner, editor)
+    pending.refresh_from_db()
+    assert not pending.content_sync_state.is_synced
+    root.refresh_from_db()
+    assert getattr(root, f"has_unpublished_{version}")
+    targets = [settings.GIT_BRANCH_PREVIEW]
+    if version == VERSION_LIVE:
+        targets.append(settings.GIT_BRANCH_RELEASE)
+    assert [
+        (call.args[0].website, call.args[2])
+        for call in publish_git.merge.call_args_list
+    ] == [(website, target) for website in published_sites for target in targets]
 
 
 @pytest.mark.parametrize(
@@ -1519,7 +1725,11 @@ def test_update_website_in_root_website(api_mock, mocker):
         content = call[1]["query_set"].first()
         assert content in website_content
     api_mock.publish_website.assert_called_once_with(
-        root_website.name, VERSION_DRAFT, trigger_pipeline=False
+        root_website.name,
+        VERSION_DRAFT,
+        trigger_pipeline=False,
+        commit_user=None,
+        query_set=None,
     )
 
 
