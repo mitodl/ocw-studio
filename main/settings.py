@@ -7,6 +7,7 @@ import os
 from urllib.parse import urlparse
 
 import dj_database_url
+from celery.schedules import crontab
 from django.core.exceptions import ImproperlyConfigured
 from mitol.common.envs import (
     get_bool,
@@ -689,10 +690,18 @@ WAYBACK_SUBMISSION_INTERVAL_DAYS = get_int(
 )
 
 # Check External Resources settings
-CHECK_EXTERNAL_RESOURCE_STATUS_FREQUENCY = get_int(
-    name="CHECK_EXTERNAL_RESOURCE_STATUS_FREQUENCY",
-    default=604800,
-    description="Frequency (in seconds) to check potentially broken external urls",
+# A crontab, not an interval: beat keeps no schedule across pod restarts, and an
+# interval restarts its countdown on every restart, so a weekly one rarely runs.
+CRON_CHECK_EXTERNAL_RESOURCES_DAYS = get_string(
+    name="CRON_CHECK_EXTERNAL_RESOURCES_DAYS",
+    default="sat",
+    description="'day_of_week' value for the weekly broken external url check (UTC)",
+    required=False,
+)
+CRON_CHECK_EXTERNAL_RESOURCES_HOURS = get_string(
+    name="CRON_CHECK_EXTERNAL_RESOURCES_HOURS",
+    default="5",
+    description="'hour' value for the weekly broken external url check (UTC)",
     required=False,
 )
 
@@ -794,7 +803,11 @@ if ENABLE_WAYBACK_TASKS:
 if ENABLE_CHECK_EXTERNAL_RESOURCE_TASK:
     CELERY_BEAT_SCHEDULE["check-broken-external-urls"] = {
         "task": "external_resources.tasks.check_external_resources_for_breakages",
-        "schedule": CHECK_EXTERNAL_RESOURCE_STATUS_FREQUENCY,
+        "schedule": crontab(
+            minute=0,
+            hour=CRON_CHECK_EXTERNAL_RESOURCES_HOURS,
+            day_of_week=CRON_CHECK_EXTERNAL_RESOURCES_DAYS,
+        ),
     }
 
 # django cache back-ends
