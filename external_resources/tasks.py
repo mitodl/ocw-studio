@@ -1,6 +1,7 @@
 """External Resources Tasks"""
 
 import logging
+from copy import copy
 from datetime import timedelta
 
 import celery
@@ -58,6 +59,7 @@ def check_external_resources(resources: list[int]):
     )
 
     for resource in resources:
+        original_metadata = copy(resource.metadata)
         try:
             state = resource.external_resource_state
         except ExternalResourceState.DoesNotExist as ex:
@@ -98,7 +100,8 @@ def check_external_resources(resources: list[int]):
                     "last_checked",
                 ]
             )
-            resource.save(update_fields=["metadata"])
+            if resource.metadata != original_metadata:
+                resource.save(update_fields=["metadata"])
 
 
 @app.task(bind=True, acks_late=True)
