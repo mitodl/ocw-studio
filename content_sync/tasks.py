@@ -471,8 +471,14 @@ def publish_website_batch(
     *,
     prepublish: bool | None = False,
     trigger_pipeline: bool | None = True,
+    commit_user_id: int | None = None,
 ) -> bool:
     """Call api.publish_website for a batch of websites"""
+    commit_user = (
+        User.objects.get(pk=commit_user_id, is_active=True)
+        if commit_user_id is not None
+        else None
+    )
     result = True
     if trigger_pipeline and settings.CONTENT_SYNC_PIPELINE_BACKEND:
         pipeline_api = import_string(
@@ -492,6 +498,7 @@ def publish_website_batch(
                 pipeline_api=pipeline_api,
                 prepublish=prepublish,
                 trigger_pipeline=trigger_pipeline,
+                commit_user=commit_user,
             )
         except:  # pylint:disable=bare-except  # noqa: E722
             log.exception("Error publishing %s website %s", version, name)
@@ -509,6 +516,7 @@ def publish_websites(  # pylint: disable=too-many-arguments  # noqa: PLR0913
     prepublish: bool | None = False,
     no_mass_build: bool | None = False,
     sync_with_delete: bool = False,
+    commit_user_id: int | None = None,
 ):
     """Publish live or draft versions of multiple websites in parallel batches"""
     if not settings.CONTENT_SYNC_BACKEND or not settings.CONTENT_SYNC_PIPELINE_BACKEND:
@@ -520,6 +528,7 @@ def publish_websites(  # pylint: disable=too-many-arguments  # noqa: PLR0913
             version,
             prepublish=prepublish,
             trigger_pipeline=no_mass_build,
+            commit_user_id=commit_user_id,
         )
         for name_subset in chunks(sorted(website_names), chunk_size=chunk_size)
     ]
@@ -718,13 +727,16 @@ def update_websites_in_root_website(*, commit_user_id: int | None = None):
 
 
 @app.task(acks_late=True)
-def update_website_in_root_website(website, version):
+def update_website_in_root_website(
+    website, version, *, commit_user: User | None = None
+):
     """
     Create or update a WebsiteContent object of type website in the website denoted by settings.ROOT_WEBSITE_NAME
 
     Args:
         website (Website): The Website to look up
         version (string): The version (draft / live)
+        commit_user (User | None): Active Studio user credited for the listing
     """  # noqa: E501
     if (
         website.name != settings.ROOT_WEBSITE_NAME
@@ -750,12 +762,18 @@ def update_website_in_root_website(website, version):
                 "metadata": get_website_in_root_website_metadata(website, version),
             },
         )
+        listing = WebsiteContent.objects.filter(pk=website_content.pk)
         backend = api.get_sync_backend(website=root_website)
-        backend.sync_all_content_to_backend(
-            query_set=WebsiteContent.objects.filter(text_id=website_content.text_id)
-        )
+        backend.sync_all_content_to_backend(query_set=listing, commit_user=commit_user)
         if not root_has_unpublished:
-            api.publish_website(root_website.name, version, trigger_pipeline=False)
+            # Only mass_publish limits the root publish to this listing.
+            api.publish_website(
+                root_website.name,
+                version,
+                trigger_pipeline=False,
+                commit_user=commit_user,
+                query_set=listing if commit_user is not None else None,
+            )
 
 
 @app.task(acks_late=True)

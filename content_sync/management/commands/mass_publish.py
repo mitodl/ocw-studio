@@ -4,6 +4,7 @@ from django.conf import settings
 from django.core.management import CommandError
 from mitol.common.utils.datetime import now_in_utc
 
+from content_sync.management.utils import get_commit_user
 from content_sync.tasks import publish_websites
 from main.management.commands.filter import WebsiteFilterCommand
 from websites.constants import STARTER_SOURCE_GITHUB
@@ -16,10 +17,18 @@ class Command(WebsiteFilterCommand):
     help = __doc__
 
     def add_arguments(self, parser):
+        """Add the publishing options and the active Studio user's email."""
         super().add_arguments(parser)
         parser.add_argument(
             "version",
             help="The pipeline version to trigger (live or draft)",
+        )
+        parser.add_argument(
+            "--user",
+            help=(
+                "Email address of the active Studio user publishing the sites "
+                "(required when Git sync is configured)"
+            ),
         )
         parser.add_argument(
             "-c",
@@ -70,11 +79,17 @@ class Command(WebsiteFilterCommand):
         )
 
     def handle(self, *args, **options):  # pylint:disable=too-many-locals
+        """Validate the commit user before queuing the publish job."""
         super().handle(*args, **options)
         if not settings.CONTENT_SYNC_PIPELINE_BACKEND:
             self.stderr.write("Pipeline backend is not configured for publishing")
             return
 
+        commit_user_id = (
+            get_commit_user(options["user"]).pk
+            if settings.CONTENT_SYNC_BACKEND
+            else None
+        )
         version = options["version"].lower()
         starter_str = options["starter"]
         source_str = options["source"]
@@ -126,6 +141,7 @@ Would you like to proceed? (y/n): """  # noqa: E501
             prepublish=prepublish,
             no_mass_build=no_mass_build,
             sync_with_delete=sync_with_delete,
+            commit_user_id=commit_user_id,
         )
 
         self.stdout.write(

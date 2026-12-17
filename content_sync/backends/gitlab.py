@@ -63,16 +63,16 @@ class GitlabBackend(BaseSyncBackend):
         """Create a Website git repo with main/preview/release branches."""
         return self.api.create_repo()
 
-    def merge_backend_draft(self):
-        """Sync all content to main branch then merge main branch to preview branch."""
-        self.sync_all_content_to_backend()
+    def merge_backend_draft(self, **sync_kwargs):
+        """Sync content to main, then merge main into preview."""
+        self.sync_all_content_to_backend(**sync_kwargs)
         return self.api.merge_branches(
             settings.GIT_BRANCH_MAIN, settings.GIT_BRANCH_PREVIEW
         )
 
-    def merge_backend_live(self):
+    def merge_backend_live(self, **sync_kwargs):
         """Merge main branch to preview and release branches."""
-        self.merge_backend_draft()
+        self.merge_backend_draft(**sync_kwargs)
         return self.api.merge_branches(
             settings.GIT_BRANCH_MAIN,
             settings.GIT_BRANCH_RELEASE,
