@@ -63,7 +63,7 @@ dependencies = [
     "sentry-sdk==2.77.0",
     "smart-open[s3]>=7.0.0,<8",
     "social-auth-app-django==7.2.0",
-    "social-auth-core>=6,<7",
+    "social-auth-core>=7,<8",
     "tqdm>=4.65.0,<5",
     "yamale==6.1.0",
     "posthog>=8.1,<9",
