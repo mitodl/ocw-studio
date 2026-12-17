@@ -1,8 +1,11 @@
 """Tests for videos.views"""
 
+import hashlib
 import json
+from base64 import urlsafe_b64encode
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from django.http.response import HttpResponse
@@ -201,17 +204,49 @@ def test_youtube_token_initial_get(mocker, admin_client):
     mock_redirect.assert_called_once()
 
 
+# google-auth-oauthlib sets the token expiry with datetime.utcfromtimestamp()
+@pytest.mark.filterwarnings("ignore:datetime.datetime.utcfromtimestamp")
 def test_youtube_token_callback(mocker, admin_client):
-    """User should receive access and refresh tokens"""
-    mock_flow = mocker.patch(
-        "videos.views.InstalledAppFlow.from_client_config",
+    """The callback should redeem the code with the verifier from the first request"""
+    token_request = mocker.patch(
+        "requests.Session.request",
         return_value=mocker.Mock(
-            credentials=mocker.Mock(token="a", refresh_token="b")  # noqa: S106
+            status_code=200,
+            headers={},
+            text=json.dumps(
+                {
+                    "access_token": "a",
+                    "refresh_token": "b",
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                }
+            ),
         ),
     )
-    response = admin_client.get(f"{reverse('yt_tokens')}?code=abcdef")
-    mock_flow.return_value.fetch_token.assert_called_once()
+    consent_redirect = admin_client.get(reverse("yt_tokens"), secure=True)
+    consent_params = parse_qs(urlparse(consent_redirect.url).query)
+
+    response = admin_client.get(f"{reverse('yt_tokens')}?code=abcdef", secure=True)
+
     assert response.json() == {"YT_ACCESS_TOKEN": "a", "YT_REFRESH_TOKEN": "b"}
+    token_params = token_request.call_args.kwargs["data"]
+    assert token_params["code"] == "abcdef"
+    digest = hashlib.sha256(token_params["code_verifier"].encode()).digest()
+    assert consent_params["code_challenge_method"] == ["S256"]
+    assert consent_params["code_challenge"] == [
+        urlsafe_b64encode(digest).decode().rstrip("=")
+    ]
+
+
+def test_youtube_token_callback_without_verifier(mocker, admin_client):
+    """A callback with no verifier in the session should say how to start again"""
+    token_request = mocker.patch("requests.Session.request")
+
+    response = admin_client.get(f"{reverse('yt_tokens')}?code=abcdef", secure=True)
+
+    assert response.status_code == HTTP_400_BAD_REQUEST
+    assert reverse("yt_tokens") in response.json()[0]
+    token_request.assert_not_called()
 
 
 def test_youtube_token_admins_only(drf_client):
