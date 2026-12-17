@@ -12,6 +12,7 @@ from websites.factories import (
 )
 from websites.models import Website, WebsiteContent
 from websites.shared_content import (
+    lock_shared_copies,
     propagate_shared_content,
     search_shared_content,
     tokenize,
@@ -37,7 +38,7 @@ def _config(starters):
                     "starters": starters,
                     "published_only": True,
                     "match_fields": ["first_name", "last_name"],
-                    "ignore_words": ["dr", "prof"],
+                    "ignore_words": ["Dr.", "prof"],
                     "local_fields": ["order"],
                 },
                 "fields": [
@@ -310,6 +311,68 @@ def test_shared_endpoints_permissions(sites, drf_client):
     assert not WebsiteContent.objects.filter(website=sites[0]).exists()
 
 
+def test_copy_ignores_content_only_on_unpublished_sites(
+    sites, starter, drf_client, global_admin_user
+):
+    """With published_only set, content on unpublished sites cannot be copied"""
+    draft_site = WebsiteFactory.create(starter=starter, not_published=True)
+    _person(draft_site)
+    drf_client.force_login(global_admin_user)
+    base = reverse(
+        "websites_content_api-list", kwargs={"parent_lookup_website": sites[0].name}
+    )
+    resp = drf_client.post(
+        f"{base}copy_shared/",
+        {"type": PERSON_TYPE, "text_id": PERSON_ID},
+        format="json",
+    )
+    assert resp.status_code == 400
+    assert not WebsiteContent.objects.filter(website=sites[0]).exists()
+
+
+def test_search_caps_the_typed_words(sites):
+    """A very long query is cut down instead of building a huge filter"""
+    _person(sites[1])
+    query = " ".join(f"word{number}" for number in range(200)) + " lovelace"
+    assert search_shared_content(sites[0], PERSON_TYPE, query) == []
+    results = search_shared_content(sites[0], PERSON_TYPE, "lovelace " + query)
+    assert [result["text_id"] for result in results] == [PERSON_ID]
+
+
+def test_edit_merges_into_a_change_made_while_waiting(
+    sites, drf_client, global_admin_user, mocker
+):
+    """An edit starts from the copy as it is once the copies are locked"""
+    mocker.patch("websites.shared_content.update_website_backend")
+    mocker.patch("websites.serializers.update_website_backend")
+    edited = _person(sites[0], order="1")
+    _person(sites[1])
+
+    def change_made_elsewhere(instance):
+        WebsiteContent.objects.filter(pk=edited.pk).update(
+            metadata={**edited.metadata, "salutation": "Dr."}
+        )
+        return lock_shared_copies(instance)
+
+    mocker.patch(
+        "websites.serializers.lock_shared_copies", side_effect=change_made_elsewhere
+    )
+    drf_client.force_login(global_admin_user)
+    resp = drf_client.patch(
+        reverse(
+            "websites_content_api-detail",
+            kwargs={"parent_lookup_website": sites[0].name, "text_id": PERSON_ID},
+        ),
+        data={"metadata": {"middle_initial": "C."}},
+        format="json",
+    )
+    assert resp.status_code == 200
+    for site in sites[:2]:
+        copy = WebsiteContent.objects.get(website=site, text_id=PERSON_ID)
+        assert copy.metadata["salutation"] == "Dr."
+        assert copy.metadata["middle_initial"] == "C."
+
+
 def test_delete_does_not_reach_other_sites(
     sites, drf_client, global_admin_user, mocker
 ):
@@ -415,3 +478,45 @@ def test_copy_related_content_into_sites(sites, starter):
     assert (
         WebsiteContent.objects.filter(website=sites[0], type=PERSON_TYPE).count() == 2
     )
+    assert copies[PERSON_ID].owner == sites[0].owner
+
+
+def test_copy_related_content_handles_repeats_and_removed_copies(sites):
+    """A repeated reference is copied once, and a removed copy comes back"""
+    source = WebsiteFactory.create(name="people-source", published=True)
+    second_id = "22222222-2222-2222-2222-222222222222"
+    _person(source)
+    _person(source, text_id=second_id, title="Grace Hopper")
+    removed = _person(sites[0], text_id=second_id, title="Grace Hopper", order="7")
+    removed.delete()
+    WebsiteContentFactory.create(
+        website=sites[0],
+        type="sitemetadata",
+        metadata={
+            "people": {
+                "content": [PERSON_ID, PERSON_ID, second_id],
+                "website": source.name,
+            }
+        },
+    )
+    call_command(
+        "copy_related_content_into_sites",
+        "--field",
+        "people",
+        "--type",
+        PERSON_TYPE,
+        "--source",
+        source.name,
+        "--order-field",
+        "order",
+        "--filter",
+        sites[0].name,
+    )
+    copies = {
+        content.text_id: content
+        for content in WebsiteContent.objects.filter(website=sites[0], type=PERSON_TYPE)
+    }
+    assert sorted(copies) == sorted([PERSON_ID, second_id])
+    assert copies[PERSON_ID].metadata["order"] == "1"
+    assert copies[second_id].pk == removed.pk
+    assert copies[second_id].metadata["order"] == "7"

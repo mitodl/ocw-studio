@@ -8,7 +8,8 @@ item's position in the list in a field on the copy, so the order survives
 once the list itself is gone.
 
 Safe to re-run: an item the site already has is left alone, apart from
-filling in a missing order value. The site metadata is not changed.
+filling in a missing order value and restoring a copy that was removed. A new
+copy is owned by the site's owner. The site metadata is not changed.
 """  # noqa: INP001
 
 from main.management.commands.filter import WebsiteFilterCommand
@@ -45,7 +46,7 @@ class Command(WebsiteFilterCommand):
             help="Queue a backend content sync for each changed site",
         )
 
-    def handle(self, *args, **options):  # noqa: C901, PLR0912
+    def handle(self, *args, **options):  # noqa: C901, PLR0912, PLR0915
         super().handle(*args, **options)
         if not self.filter_list and not options["all"]:
             self.stderr.write("Give --filter <site names>, or --all for every site.")
@@ -85,6 +86,7 @@ class Command(WebsiteFilterCommand):
                 text_ids = [text_ids]
             if not text_ids:
                 continue
+            text_ids = list(dict.fromkeys(text_ids))  # a repeated reference
             existing = {
                 content.text_id: content
                 for content in WebsiteContent.all_objects.filter(
@@ -101,11 +103,17 @@ class Command(WebsiteFilterCommand):
                 current = existing.get(text_id)
                 if current is not None:
                     metadata = current.metadata or {}
-                    if order_field and not metadata.get(order_field):
+                    fill_order = bool(order_field and not metadata.get(order_field))
+                    # Still referenced, so a copy removed earlier comes back.
+                    restore = current.deleted is not None
+                    if fill_order or restore:
                         updated += 1
                         site_changed = True
                         if not dry_run:
-                            current.metadata = {**metadata, **order}
+                            if restore:
+                                current.undelete()
+                            if fill_order:
+                                current.metadata = {**metadata, **order}
                             current.save()
                     continue
                 created += 1
@@ -130,7 +138,7 @@ class Command(WebsiteFilterCommand):
                     title=source.title,
                     markdown=source.markdown,
                     metadata=metadata,
-                    owner=source.owner,
+                    owner=website.owner,
                     updated_by=source.updated_by,
                     **derived,
                 )
@@ -144,7 +152,8 @@ class Command(WebsiteFilterCommand):
                 update_website_backend(website)
         self.stdout.write(
             f"{'Would create' if dry_run else 'Created'} {created}, "
-            f"{'would fill' if dry_run else 'filled'} order on {updated}, "
+            f"{'would update' if dry_run else 'updated'} {updated} "
+            f"(order filled in, or a removed copy restored), "
             f"{missing} references not found on the source, "
             f"{len(changed_sites)} sites changed, "
             f"{skipped_sites} sites skipped (no '{content_type}' collection)."

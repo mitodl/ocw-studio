@@ -21,6 +21,8 @@ from websites.models import Website, WebsiteContent
 from websites.site_config_api import SiteConfig
 
 SEARCH_LIMIT = 20
+MAX_QUERY_TOKENS = 6
+MAX_ROWS_SCANNED = 5000
 MAX_SITES_LISTED = 5
 MIN_TOKEN_LENGTH = 2
 
@@ -49,11 +51,11 @@ def tokenize(text: str) -> list[str]:
     ]
 
 
-def _match_values(content: WebsiteContent, match_fields: list[str]) -> list[str]:
+def _match_values(row: dict, match_fields: list[str]) -> list[str]:
     """Words of the fields a search runs against"""
-    metadata = content.metadata or {}
+    metadata = row["metadata"] or {}
     if not match_fields:
-        return tokenize(content.title)
+        return tokenize(row["title"])
     words = []
     for field in match_fields:
         words.extend(tokenize(str(metadata.get(field) or "")))
@@ -98,8 +100,11 @@ def search_shared_content(website: Website, content_type: str, query: str) -> li
     shared = get_shared_config(website, content_type)
     if not shared:
         return []
-    ignored = {word.lower() for word in shared.get("ignore_words") or []}
+    ignored = {
+        token for word in shared.get("ignore_words") or [] for token in tokenize(word)
+    }
     tokens = [token for token in tokenize(query) if token not in ignored]
+    tokens = list(dict.fromkeys(tokens))[:MAX_QUERY_TOKENS]
     if not tokens:
         return []
     match_fields = shared.get("match_fields") or []
@@ -108,7 +113,6 @@ def search_shared_content(website: Website, content_type: str, query: str) -> li
         _copies_queryset(shared, content_type)
         .exclude(website=website)
         .filter(_token_filter(tokens, match_fields))
-        .select_related("website")
         .order_by("-updated_on")
     )
     if shared.get("published_only"):
@@ -122,31 +126,43 @@ def search_shared_content(website: Website, content_type: str, query: str) -> li
 
     groups = {}
     sites = defaultdict(list)
-    for content in queryset.iterator():
-        if content.text_id in already_here:
+    rows = queryset.values(
+        "text_id",
+        "title",
+        "metadata",
+        "website__name",
+        "website__title",
+        "website__short_id",
+    )[:MAX_ROWS_SCANNED]
+    for row in rows.iterator():
+        text_id = row["text_id"]
+        if text_id in already_here:
             continue
-        sites[content.text_id].append(content.website)
-        if content.text_id in groups:
+        sites[text_id].append(
+            {
+                "name": row["website__name"],
+                "title": row["website__title"],
+                "short_id": row["website__short_id"],
+            }
+        )
+        if text_id in groups:
             continue  # the first seen is the most recently updated copy
-        score = _score(tokens, _match_values(content, match_fields))
+        score = _score(tokens, _match_values(row, match_fields))
         if score:
-            groups[content.text_id] = (score, content)
+            groups[text_id] = (score, row)
 
     if not groups:
         return []
     best = max(score for score, _ in groups.values())
     results = [
         {
-            "text_id": content.text_id,
-            "title": content.title,
-            "metadata": content.metadata or {},
-            "site_count": len(sites[content.text_id]),
-            "sites": [
-                {"name": site.name, "title": site.title, "short_id": site.short_id}
-                for site in sites[content.text_id][:MAX_SITES_LISTED]
-            ],
+            "text_id": row["text_id"],
+            "title": row["title"],
+            "metadata": row["metadata"] or {},
+            "site_count": len(sites[row["text_id"]]),
+            "sites": sites[row["text_id"]][:MAX_SITES_LISTED],
         }
-        for score, content in groups.values()
+        for score, row in groups.values()
         if score == best
     ]
     results.sort(key=lambda result: (-result["site_count"], result["title"] or ""))
@@ -160,13 +176,14 @@ def find_shared_source(
     shared = get_shared_config(website, content_type)
     if not shared:
         return None
-    return (
+    queryset = (
         _copies_queryset(shared, content_type)
         .filter(text_id=text_id)
         .exclude(website=website)
-        .order_by("-updated_on")
-        .first()
     )
+    if shared.get("published_only"):
+        queryset = queryset.filter(website__publish_date__isnull=False)
+    return queryset.order_by("-updated_on").first()
 
 
 def shared_values(source: WebsiteContent, shared: dict) -> dict:
@@ -183,11 +200,41 @@ def shared_values(source: WebsiteContent, shared: dict) -> dict:
     }
 
 
+def lock_shared_copies(instance: WebsiteContent) -> bool:
+    """
+    Lock every copy of a shared thing, this one included, in a fixed order.
+
+    Call first thing inside the transaction that edits ``instance``. Taking
+    the locks in primary key order, before any copy is written, is what stops
+    two edits of the same thing on different sites from deadlocking: the
+    second waits here until the first commits. Returns False for content that
+    is not shared.
+    """
+    shared = get_shared_config(instance.website, instance.type)
+    if not shared:
+        return False
+    list(
+        WebsiteContent.objects.filter(
+            Q(pk=instance.pk)
+            | Q(
+                type=instance.type,
+                text_id=instance.text_id,
+                website__starter__slug__in=shared.get("starters") or [],
+            )
+        )
+        .order_by("pk")
+        .select_for_update(of=("self",))
+        .values_list("pk", flat=True)
+    )
+    return True
+
+
 def propagate_shared_content(instance: WebsiteContent, user=None) -> list[Website]:
     """
     Write an edited copy's shared values to every other copy.
 
-    Call inside the transaction that saved ``instance``. The other copies are
+    Call inside the transaction that saved ``instance``, after
+    ``lock_shared_copies``. The other copies are
     written with a bulk update, so their save path (and this function) is not
     re-entered; their sync state and their sites' unpublished flags are
     brought up to date by hand. Returns the sites whose content changed, so
@@ -204,6 +251,7 @@ def propagate_shared_content(instance: WebsiteContent, user=None) -> list[Websit
         .filter(text_id=instance.text_id)
         .exclude(pk=instance.pk)
         .select_related("website")
+        .order_by("pk")
         .select_for_update(of=("self",))
     )
     changed = []

@@ -7,6 +7,7 @@ import os
 from django.conf import settings
 from django.contrib.auth.models import Group
 from django.contrib.postgres.search import SearchQuery, SearchVector
+from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, F, OuterRef, Prefetch, Q, Value, When
 from django.utils.functional import cached_property
 from django.utils.text import slugify
@@ -890,16 +891,38 @@ class WebsiteContentViewSet(
         if not shared or source is None:
             raise ValidationError({"text_id": "No shared content with this id."})
         values = shared_values(source, shared)
+        try:
+            with transaction.atomic():
+                instance = self._copy_shared_into(
+                    website, content_type, text_id, values
+                )
+        except IntegrityError as exc:
+            # Copied in by another request at the same moment.
+            raise ValidationError(
+                {"text_id": "This site already has this content."}
+            ) from exc
+        update_website_backend(website)
+        serializer = WebsiteContentDetailSerializer(
+            instance, context=self.get_serializer_context()
+        )
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    def _copy_shared_into(self, website, content_type, text_id, values):
+        """Create this site's copy of shared content, or restore a removed one"""
+        shared = get_shared_config(website, content_type)
         existing = WebsiteContent.all_objects.filter(
             website=website, text_id=text_id
         ).first()
-        if existing is not None and existing.deleted is None:
+        if existing is not None and (
+            existing.deleted is None or existing.type != content_type
+        ):
             raise ValidationError({"text_id": "This site already has this content."})
         if existing is not None:
-            # Removed from this site earlier (a soft delete): bring it back.
+            # Removed from this site earlier (a soft delete): bring it back,
+            # keeping the values that belong to this site.
             existing.undelete()
             local_fields = set(shared.get("local_fields") or [])
-            values["metadata"] = {
+            metadata = {
                 **values["metadata"],
                 **{
                     key: value
@@ -907,34 +930,26 @@ class WebsiteContentViewSet(
                     if key in local_fields
                 },
             }
-            for key, value in values.items():
-                setattr(existing, key, value)
-            existing.updated_by = request.user
+            existing.title = values["title"]
+            existing.markdown = values["markdown"]
+            existing.metadata = metadata
+            existing.updated_by = self.request.user
             existing.save()
-            update_website_backend(website)
-            serializer = WebsiteContentDetailSerializer(
-                existing, context=self.get_serializer_context()
-            )
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
+            return existing
         derived = _get_derived_website_content_data(
             request_data={"type": content_type, "text_id": text_id, **values},
             site_config=SiteConfig(website.starter.config),
             website_pk=website.pk,
         )
-        instance = WebsiteContent.objects.create(
+        return WebsiteContent.objects.create(
             website=website,
             type=content_type,
             text_id=text_id,
-            owner=request.user,
-            updated_by=request.user,
+            owner=self.request.user,
+            updated_by=self.request.user,
             **values,
             **derived,
         )
-        update_website_backend(website)
-        serializer = WebsiteContentDetailSerializer(
-            instance, context=self.get_serializer_context()
-        )
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     def perform_update(self, serializer):
         """

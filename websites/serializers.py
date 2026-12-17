@@ -46,7 +46,11 @@ from websites.constants import (
 )
 from websites.models import Website, WebsiteContent, WebsiteStarter
 from websites.permissions import is_global_admin, is_site_admin
-from websites.shared_content import propagate_shared_content, queue_backend_sync
+from websites.shared_content import (
+    lock_shared_copies,
+    propagate_shared_content,
+    queue_backend_sync,
+)
 from websites.site_config_api import SiteConfig
 from websites.utils import permissions_group_name_for_role
 
@@ -744,15 +748,21 @@ class WebsiteContentDetailSerializer(
             validated_data["metadata"]["file_type"] = detect_mime_type(
                 validated_data["file"]
             )
-        existing_metadata = instance.metadata if instance.metadata else {}
-        if "metadata" in validated_data:
-            merged_metadata = {**existing_metadata, **validated_data["metadata"]}
-            validated_data["metadata"] = merged_metadata
         user = self.user_from_request()
-        # A shared content type keeps one copy per site. The edit and its
-        # copies on other sites are written in one transaction, so two
-        # concurrent edits cannot leave the copies disagreeing.
+        # A shared content type keeps one copy per site. Every copy is locked
+        # before any is written, and the edit and its copies on other sites
+        # are written in one transaction, so two concurrent edits of the same
+        # thing run one after the other and the copies cannot end up
+        # disagreeing.
         with transaction.atomic():
+            if lock_shared_copies(instance):
+                # Pick up an edit made on another site while this one waited.
+                instance.refresh_from_db(fields=["title", "markdown", "metadata"])
+            if "metadata" in validated_data:
+                validated_data["metadata"] = {
+                    **(instance.metadata or {}),
+                    **validated_data["metadata"],
+                }
             instance = super().update(instance, {"updated_by": user, **validated_data})
             queue_backend_sync(propagate_shared_content(instance, user))
         update_website_backend(instance.website)
