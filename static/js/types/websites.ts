@@ -185,10 +185,30 @@ export type SingletonsConfigItem = BaseConfigItem & {
   files: Array<SingletonConfigItem>
 }
 
+/**
+ * Marks a collection whose content exists as one copy per site, with copies
+ * of the same thing sharing a text_id.
+ */
+export interface SharedContentConfig {
+  starters: string[]
+  published_only?: boolean
+  match_fields?: string[]
+  local_fields?: string[]
+}
+
+export interface SharedContentResult {
+  text_id: string
+  title: string
+  metadata: Record<string, any>
+  site_count: number
+  sites: Array<{ name: string; title: string; short_id: string }>
+}
+
 export type RepeatableConfigItem = BaseConfigItem & {
   category: string
   folder: string
   fields: ConfigField[]
+  shared?: SharedContentConfig
 }
 
 export type TopLevelConfigItem = RepeatableConfigItem | SingletonsConfigItem

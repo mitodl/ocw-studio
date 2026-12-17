@@ -12,7 +12,8 @@ import BasicModal from "./BasicModal"
 import { singular } from "pluralize"
 import { createModalState } from "../types/modal_state"
 import SiteContentEditor from "./SiteContentEditor"
-import { siteContentListingUrl } from "../lib/urls"
+import SharedContentSearch from "./SharedContentSearch"
+import { siteContentDetailUrl, siteContentListingUrl } from "../lib/urls"
 
 interface Props {
   configItem: RepeatableConfigItem
@@ -71,6 +72,25 @@ export default function SiteContentEditorDrawer(
 
   const labelSingular = configItem.label_singular ?? singular(configItem.label)
 
+  // After copying shared content from another site, refresh the listing and
+  // open the copy for editing so any site-specific fields can be filled in.
+  const onSharedContentCopied = useCallback(
+    (content: { text_id: string }) => {
+      fetchWebsiteContentListing && fetchWebsiteContentListing()
+      history.push({
+        ...history.location,
+        pathname: siteContentDetailUrl
+          .param({
+            name: website.name,
+            contentType: configItem.name,
+            uuid: content.text_id,
+          })
+          .toString(),
+      })
+    },
+    [fetchWebsiteContentListing, history, website.name, configItem.name],
+  )
+
   const modalTitle = `${
     drawerState.editing() ? "Edit" : "Add"
   } ${labelSingular}`
@@ -91,6 +111,14 @@ export default function SiteContentEditorDrawer(
         {() =>
           drawerState.open() ? (
             <div className="m-2">
+              {configItem.shared && drawerState.adding() ? (
+                <SharedContentSearch
+                  websiteName={website.name}
+                  contentType={configItem.name}
+                  labelSingular={labelSingular}
+                  onCopied={onSharedContentCopied}
+                />
+              ) : null}
               <SiteContentEditor
                 loadContent={true}
                 configItem={configItem}

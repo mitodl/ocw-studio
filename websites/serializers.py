@@ -46,6 +46,7 @@ from websites.constants import (
 )
 from websites.models import Website, WebsiteContent, WebsiteStarter
 from websites.permissions import is_global_admin, is_site_admin
+from websites.shared_content import propagate_shared_content, queue_backend_sync
 from websites.site_config_api import SiteConfig
 from websites.utils import permissions_group_name_for_role
 
@@ -747,9 +748,13 @@ class WebsiteContentDetailSerializer(
         if "metadata" in validated_data:
             merged_metadata = {**existing_metadata, **validated_data["metadata"]}
             validated_data["metadata"] = merged_metadata
-        instance = super().update(
-            instance, {"updated_by": self.user_from_request(), **validated_data}
-        )
+        user = self.user_from_request()
+        # A shared content type keeps one copy per site. The edit and its
+        # copies on other sites are written in one transaction, so two
+        # concurrent edits cannot leave the copies disagreeing.
+        with transaction.atomic():
+            instance = super().update(instance, {"updated_by": user, **validated_data})
+            queue_backend_sync(propagate_shared_content(instance, user))
         update_website_backend(instance.website)
         # Sync the metadata title and website title if appropriate
         if instance.type == CONTENT_TYPE_METADATA:
