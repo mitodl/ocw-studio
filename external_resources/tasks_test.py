@@ -12,6 +12,7 @@ from factory.django import mute_signals
 from requests.exceptions import ConnectTimeout, HTTPError, ReadTimeout
 from rest_framework.status import (
     HTTP_200_OK,
+    HTTP_204_NO_CONTENT,
     HTTP_400_BAD_REQUEST,
     HTTP_401_UNAUTHORIZED,
     HTTP_403_FORBIDDEN,
@@ -41,6 +42,7 @@ from websites.constants import (
     CONTENT_TYPE_PAGE,
 )
 from websites.factories import WebsiteContentFactory, WebsiteFactory
+from websites.models import Website
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
@@ -140,21 +142,89 @@ def test_check_external_resources(
         mock_submit.assert_not_called()
 
 
+def _published_resource_state(metadata):
+    with mute_signals(post_save):
+        state = ExternalResourceStateFactory(
+            content__type=CONTENT_TYPE_EXTERNAL_RESOURCE,
+            content__metadata=metadata,
+            status=ExternalResourceState.Status.UNCHECKED,
+            external_url_response_code=None,
+            last_checked=None,
+        )
+    Website.objects.filter(pk=state.content.website_id).update(
+        has_unpublished_live=False, has_unpublished_draft=False
+    )
+    return state
+
+
 @pytest.mark.django_db
-def test_check_external_resources_failed(mocker):
-    """Test for failed api check"""
-    external_resource_state = ExternalResourceStateFactory()
+@pytest.mark.parametrize(
+    ("previous_status", "previous_code", "changed"),
+    [
+        (ExternalResourceState.Status.VALID, HTTP_200_OK, False),
+        (ExternalResourceState.Status.UNCHECKED, HTTP_200_OK, True),
+        (ExternalResourceState.Status.VALID, HTTP_204_NO_CONTENT, True),
+        (ExternalResourceState.Status.BROKEN, HTTP_404_NOT_FOUND, True),
+    ],
+)
+def test_check_external_resources_metadata(
+    mocker, previous_status, previous_code, changed
+):
+    """Only changed link metadata should mark the site as unpublished."""
+    state = _published_resource_state(
+        {
+            "external_url": "https://example.com",
+            "status": previous_status,
+            METADATA_URL_STATUS_CODE: previous_code,
+        }
+    )
+    website = state.content.website
+    mocker.patch(
+        "external_resources.tasks.api.is_external_url_broken",
+        return_value=(False, HTTP_200_OK),
+    )
+    mock_submit = mocker.patch(
+        "external_resources.tasks.submit_url_to_wayback_task.delay"
+    )
+
+    check_external_resources.delay((state.content_id,))
+
+    state.refresh_from_db()
+    website.refresh_from_db()
+    assert state.last_checked is not None
+    assert state.status == ExternalResourceState.Status.VALID
+    assert state.external_url_response_code == HTTP_200_OK
+    assert state.content.metadata["status"] == ExternalResourceState.Status.VALID
+    assert state.content.metadata[METADATA_URL_STATUS_CODE] == HTTP_200_OK
+    mock_submit.assert_called_once_with(state.content_id)
+    assert website.has_unpublished_live is changed
+    assert website.has_unpublished_draft is changed
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("metadata", [{"external_url": "https://example.com"}, None])
+def test_check_external_resources_failed(mocker, metadata):
+    """A failed check should update the state without marking the site as unpublished."""
+    state = _published_resource_state(metadata)
+    website = state.content.website
 
     mocker.patch(
         "external_resources.tasks.api.is_external_url_broken",
         side_effect=CheckFailedError,
     )
+    mock_submit = mocker.patch(
+        "external_resources.tasks.submit_url_to_wayback_task.delay"
+    )
 
-    check_external_resources.delay((external_resource_state.content.id,))
+    check_external_resources.delay((state.content_id,))
 
-    updated_state = ExternalResourceState.objects.get(id=external_resource_state.id)
-
-    assert updated_state.status == ExternalResourceState.Status.CHECK_FAILED
+    state.refresh_from_db()
+    website.refresh_from_db()
+    assert state.status == ExternalResourceState.Status.CHECK_FAILED
+    assert state.last_checked is not None
+    mock_submit.assert_not_called()
+    assert not website.has_unpublished_live
+    assert not website.has_unpublished_draft
 
 
 @pytest.mark.django_db
