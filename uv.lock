@@ -1507,7 +1507,7 @@ requires-dist = [
     { name = "drf-extensions", specifier = ">=0.8.0,<0.9" },
     { name = "google-api-python-client", specifier = ">=2.58.0,<3" },
     { name = "google-auth", specifier = ">=2.11.0,<3" },
-    { name = "google-auth-oauthlib", specifier = ">=1.0.0,<2" },
+    { name = "google-auth-oauthlib", specifier = ">=1.3.0,<2" },
     { name = "granian", specifier = ">=2.7.2" },
     { name = "ipython", specifier = ">=9.0.0,<10" },
     { name = "mitol-django-common", specifier = ">=2026.4.2,<2027" },
