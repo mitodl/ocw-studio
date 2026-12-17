@@ -17,6 +17,8 @@ from videos.tasks import update_transcripts_for_video
 
 log = logging.getLogger()
 
+YT_CODE_VERIFIER_SESSION_KEY = "yt_code_verifier"
+
 
 class TranscriptJobView(GenericAPIView):
     """Webhook endpoint for transcript completion notifications from 3play"""
@@ -78,9 +80,13 @@ class YoutubeTokensView(GenericAPIView):
             authorization_url, _ = flow.authorization_url(
                 access_type="offline", prompt="consent", include_granted_scopes="true"
             )
+            # Google redeems the code only with the verifier behind the challenge
+            # in this URL, and the callback request builds a new flow.
+            request.session[YT_CODE_VERIFIER_SESSION_KEY] = flow.code_verifier
             return redirect(f"{authorization_url}&redirect_uri={token_url}")
         else:
             flow.redirect_uri = token_url
+            flow.code_verifier = request.session.pop(YT_CODE_VERIFIER_SESSION_KEY)
             flow.fetch_token(authorization_response=request.build_absolute_uri())
             credentials = flow.credentials
             output = {
