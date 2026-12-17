@@ -143,13 +143,21 @@ Reset all sync states to ensure complete synchronization:
 
 ### 3.2 Mass Publish (Excluding ocw-www)
 
-Publish the draft version of each eligible website except `ocw-www`. When Git sync is configured, `--user` is required for both `draft` and `live`. Replace `someone@example.com` with the email address of your active Studio account on RC.
+Publish both the draft and live versions of eligible websites except `ocw-www`. The draft publish ensures that sites that have only been staged are synchronized. The live publish updates the `release` branch used by the live mass build in section 4.3.
+
+When Git sync is configured, `--user` is required for both commands. Replace `someone@example.com` with the email address of your active Studio account on RC.
+
+Run the following commands in order, allowing each to complete before proceeding.
 
 ```bash
 ./manage.py mass_publish draft --exclude ocw-www --user someone@example.com
+./manage.py mass_publish live --exclude ocw-www --user someone@example.com
 ```
 
-**Note:** This process can take a long time as it publishes every website to GitHub.
+> **Note**
+> The live publish uses the current content of the cloned database, including any pending edits that have yet to be published on production. As a result, live sites on RC may contain newer content than their production counterparts. Sites that have never been published live or have been unpublished are excluded from the live publish.
+
+Both commands can take a long time as they synchronize eligible websites with GitHub and trigger their respective mass builds.
 
 ### 3.3 Publish ocw-www separately
 
