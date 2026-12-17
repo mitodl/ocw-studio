@@ -7,6 +7,7 @@ from django.conf import settings
 from django.shortcuts import redirect
 from django.urls import reverse
 from google_auth_oauthlib.flow import InstalledAppFlow
+from rest_framework.exceptions import ValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
@@ -85,8 +86,15 @@ class YoutubeTokensView(GenericAPIView):
             request.session[YT_CODE_VERIFIER_SESSION_KEY] = flow.code_verifier
             return redirect(f"{authorization_url}&redirect_uri={token_url}")
         else:
+            code_verifier = request.session.pop(YT_CODE_VERIFIER_SESSION_KEY, None)
+            if not code_verifier:
+                msg = (
+                    "This sign-in has expired or was already used. "
+                    f"Start again at {token_url}"
+                )
+                raise ValidationError(msg)
             flow.redirect_uri = token_url
-            flow.code_verifier = request.session.pop(YT_CODE_VERIFIER_SESSION_KEY)
+            flow.code_verifier = code_verifier
             flow.fetch_token(authorization_response=request.build_absolute_uri())
             credentials = flow.credentials
             output = {

@@ -238,6 +238,17 @@ def test_youtube_token_callback(mocker, admin_client):
     ]
 
 
+def test_youtube_token_callback_without_verifier(mocker, admin_client):
+    """A callback with no verifier in the session should say how to start again"""
+    token_request = mocker.patch("requests.Session.request")
+
+    response = admin_client.get(f"{reverse('yt_tokens')}?code=abcdef", secure=True)
+
+    assert response.status_code == HTTP_400_BAD_REQUEST
+    assert reverse("yt_tokens") in response.json()[0]
+    token_request.assert_not_called()
+
+
 def test_youtube_token_admins_only(drf_client):
     """A non-admin user should get a 403"""
     drf_client.force_login(UserFactory.create())
