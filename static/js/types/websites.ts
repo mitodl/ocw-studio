@@ -193,6 +193,7 @@ export interface SharedContentConfig {
   starters: string[]
   published_only?: boolean
   match_fields?: string[]
+  ignore_words?: string[]
   local_fields?: string[]
 }
 

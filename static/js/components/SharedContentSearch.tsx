@@ -113,7 +113,7 @@ export default function SharedContentSearch(props: Props): JSX.Element {
               </span>
               <button
                 type="button"
-                className="btn cyan-button px-3 py-1 ml-2"
+                className="btn cyan-button px-3 py-1 ml-2 text-nowrap flex-shrink-0"
                 disabled={copying !== null}
                 onClick={() => copy(result.text_id)}
               >

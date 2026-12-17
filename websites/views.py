@@ -898,6 +898,15 @@ class WebsiteContentViewSet(
         if existing is not None:
             # Removed from this site earlier (a soft delete): bring it back.
             existing.undelete()
+            local_fields = set(shared.get("local_fields") or [])
+            values["metadata"] = {
+                **values["metadata"],
+                **{
+                    key: value
+                    for key, value in (existing.metadata or {}).items()
+                    if key in local_fields
+                },
+            }
             for key, value in values.items():
                 setattr(existing, key, value)
             existing.updated_by = request.user

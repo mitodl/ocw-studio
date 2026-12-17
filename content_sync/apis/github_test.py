@@ -678,6 +678,38 @@ def test_upsert_content_files_deleted(
     assert WebsiteContent.all_objects.filter(id=content.id).exists() is False
 
 
+def test_upsert_content_files_deleted_then_restored(
+    mocker,
+    mock_api_wrapper,
+    db_data,
+    patched_file_serialize,
+    patched_destination_filepath,
+):
+    """Content restored while its delete is being committed is not hard-deleted"""
+    mocker.patch("content_sync.apis.github.InputGitTreeElement")
+    for synced in db_data.website_contents:
+        content_sync = synced.content_sync_state
+        content_sync.synced_checksum = synced.calculate_checksum()
+        content_sync.data = {"filepath": fake_destination_filepath(synced)}
+        content_sync.save()
+    content = db_data.website_contents[0]
+    content.delete()
+
+    def restore(*args, **kwargs):
+        WebsiteContent.all_objects.get(id=content.id).undelete()
+
+    commit_tree = mocker.patch.object(
+        mock_api_wrapper, "commit_tree", side_effect=restore
+    )
+    mock_api_wrapper.upsert_content_files()
+    commit_tree.assert_called_once()
+
+    restored = WebsiteContent.objects.get(id=content.id)
+    assert restored.content_sync_state.synced_checksum is None
+    assert restored.content_sync_state.data is None
+    assert restored.content_sync_state.is_synced is False
+
+
 def test_delete_content_file(mocker, mock_api_wrapper, patched_destination_filepath):
     """delete_content_file should call repo.delete_file"""
     content = mock_api_wrapper.website.websitecontent_set.first()

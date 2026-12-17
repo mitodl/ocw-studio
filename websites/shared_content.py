@@ -65,6 +65,18 @@ def _score(tokens: list[str], words: list[str]) -> int:
     return sum(1 for token in tokens if any(word.startswith(token) for word in words))
 
 
+def _token_filter(tokens: list[str], match_fields: list[str]) -> Q:
+    """Build a filter for content that contains any typed token"""
+    token_filter = Q()
+    for token in tokens:
+        if match_fields:
+            for field in match_fields:
+                token_filter |= Q(**{f"metadata__{field}__icontains": token})
+        else:
+            token_filter |= Q(title__icontains=token)
+    return token_filter
+
+
 def _copies_queryset(shared: dict, content_type: str):
     """All copies of a shared type, on any site that uses a listed starter"""
     return WebsiteContent.objects.filter(
@@ -92,18 +104,10 @@ def search_shared_content(website: Website, content_type: str, query: str) -> li
         return []
     match_fields = shared.get("match_fields") or []
 
-    token_filter = Q()
-    for token in tokens:
-        if match_fields:
-            for field in match_fields:
-                token_filter |= Q(**{f"metadata__{field}__icontains": token})
-        else:
-            token_filter |= Q(title__icontains=token)
-
     queryset = (
         _copies_queryset(shared, content_type)
         .exclude(website=website)
-        .filter(token_filter)
+        .filter(_token_filter(tokens, match_fields))
         .select_related("website")
         .order_by("-updated_on")
     )
@@ -152,7 +156,7 @@ def search_shared_content(website: Website, content_type: str, query: str) -> li
 def find_shared_source(
     website: Website, content_type: str, text_id: str
 ) -> WebsiteContent | None:
-    """The most recently updated copy of a shared thing on another site"""
+    """Return the most recently updated copy of a shared thing on another site"""
     shared = get_shared_config(website, content_type)
     if not shared:
         return None
@@ -166,7 +170,7 @@ def find_shared_source(
 
 
 def shared_values(source: WebsiteContent, shared: dict) -> dict:
-    """The values of a copy that travel between sites: all but the local fields"""
+    """Return the values of a copy that travel between sites (not local fields)"""
     local_fields = set(shared.get("local_fields") or [])
     return {
         "title": source.title,

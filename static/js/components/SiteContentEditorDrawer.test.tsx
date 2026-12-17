@@ -83,6 +83,22 @@ jest.mock("./SiteContentEditor", () => ({
   },
 }))
 
+interface CapturedSearchProps {
+  websiteName: string
+  contentType: string
+  onCopied: (content: { text_id: string }) => void
+}
+
+let capturedSearchProps: CapturedSearchProps | null = null
+
+jest.mock("./SharedContentSearch", () => ({
+  __esModule: true,
+  default: (props: CapturedSearchProps) => {
+    capturedSearchProps = props
+    return <div data-testid="shared-content-search">Mock Search</div>
+  },
+}))
+
 describe("SiteContentEditorDrawer", () => {
   let helper: IntegrationTestHelper,
     website: Website,
@@ -92,6 +108,7 @@ describe("SiteContentEditorDrawer", () => {
 
   beforeEach(() => {
     capturedEditorProps = null
+    capturedSearchProps = null
     helper = new IntegrationTestHelper()
     website = makeWebsiteDetail()
     configItem = makeRepeatableConfigItem("resource")
@@ -260,5 +277,39 @@ describe("SiteContentEditorDrawer", () => {
     expect(capturedEditorProps!.fetchWebsiteContentListing).toBe(
       fetchWebsiteContentListing,
     )
+  })
+
+  describe("shared content search", () => {
+    beforeEach(() => {
+      configItem.shared = { starters: ["course"] }
+    })
+
+    it("is not shown for a collection that is not shared", async () => {
+      delete configItem.shared
+      await renderComponent()
+      expect(screen.queryByTestId("shared-content-search")).toBeNull()
+    })
+
+    it("is shown above the form when adding", async () => {
+      await renderComponent()
+      expect(screen.getByTestId("shared-content-search")).toBeInTheDocument()
+      expect(capturedSearchProps!.websiteName).toBe(website.name)
+      expect(capturedSearchProps!.contentType).toBe(configItem.name)
+    })
+
+    it("is not shown when editing", async () => {
+      useParams.mockReturnValue({ uuid: contentItem.text_id })
+      await renderComponent()
+      expect(screen.queryByTestId("shared-content-search")).toBeNull()
+    })
+
+    it("refreshes the listing and opens the copy for editing", async () => {
+      const { history } = await renderComponent()
+      act(() => capturedSearchProps!.onCopied({ text_id: "copied-id" }))
+      expect(fetchWebsiteContentListing).toHaveBeenCalled()
+      expect(history.location.pathname).toBe(
+        `/sites/${website.name}/type/${configItem.name}/edit/copied-id/`,
+      )
+    })
   })
 })

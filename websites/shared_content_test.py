@@ -53,7 +53,7 @@ def _config(starters):
 
 @pytest.fixture
 def starter():
-    """A starter whose `person` collection is shared between its sites"""
+    """Return a starter whose `person` collection is shared between its sites"""
     return WebsiteStarterFactory.create(
         slug="shared-starter", config=_config(["shared-starter"])
     )
@@ -245,6 +245,123 @@ def test_shared_search_and_copy_endpoints(sites, drf_client, global_admin_user, 
         format="json",
     )
     assert resp.status_code == 400
+
+
+def test_copy_restores_a_copy_removed_earlier(
+    sites, drf_client, global_admin_user, mocker
+):
+    """Copying something the site once had brings it back with its local fields"""
+    mocker.patch("websites.views.update_website_backend")
+    _person(sites[1], title="Dr. Ada Lovelace", order="5")
+    removed = _person(sites[0], order="2")
+    removed.delete()
+    drf_client.force_login(global_admin_user)
+    base = reverse(
+        "websites_content_api-list", kwargs={"parent_lookup_website": sites[0].name}
+    )
+    resp = drf_client.post(
+        f"{base}copy_shared/",
+        {"type": PERSON_TYPE, "text_id": PERSON_ID},
+        format="json",
+    )
+    assert resp.status_code == 201
+    restored = WebsiteContent.objects.get(website=sites[0], text_id=PERSON_ID)
+    assert restored.pk == removed.pk
+    assert restored.title == "Dr. Ada Lovelace"
+    assert restored.metadata["order"] == "2"
+
+
+def test_copy_unknown_content_is_rejected(sites, drf_client, global_admin_user):
+    """Only content that exists on another site of a listed starter can be copied"""
+    drf_client.force_login(global_admin_user)
+    base = reverse(
+        "websites_content_api-list", kwargs={"parent_lookup_website": sites[0].name}
+    )
+    for body in (
+        {"type": PERSON_TYPE, "text_id": "nope"},
+        {"type": "page", "text_id": PERSON_ID},
+    ):
+        resp = drf_client.post(f"{base}copy_shared/", body, format="json")
+        assert resp.status_code == 400
+
+
+def test_shared_endpoints_permissions(sites, drf_client):
+    """
+    Search follows the content listing (any logged-in user, as relation fields
+    across sites need), and copying needs edit access to the site.
+    """
+    _person(sites[1])
+    base = reverse(
+        "websites_content_api-list", kwargs={"parent_lookup_website": sites[0].name}
+    )
+    query = {"type": PERSON_TYPE, "q": "lovelace"}
+    body = {"type": PERSON_TYPE, "text_id": PERSON_ID}
+
+    assert drf_client.get(f"{base}shared/", query).status_code == 403
+    assert (
+        drf_client.post(f"{base}copy_shared/", body, format="json").status_code == 403
+    )
+
+    drf_client.force_login(UserFactory.create())
+    assert drf_client.get(f"{base}shared/", query).status_code == 200
+    assert (
+        drf_client.post(f"{base}copy_shared/", body, format="json").status_code == 403
+    )
+    assert not WebsiteContent.objects.filter(website=sites[0]).exists()
+
+
+def test_delete_does_not_reach_other_sites(
+    sites, drf_client, global_admin_user, mocker
+):
+    """Removing a copy from one site leaves the copies on other sites alone"""
+    mocker.patch("websites.views.update_website_backend")
+    _person(sites[0])
+    sibling = _person(sites[1])
+    Website.objects.update(has_unpublished_live=False, has_unpublished_draft=False)
+    drf_client.force_login(global_admin_user)
+    resp = drf_client.delete(
+        reverse(
+            "websites_content_api-detail",
+            kwargs={"parent_lookup_website": sites[0].name, "text_id": PERSON_ID},
+        )
+    )
+    assert resp.status_code == 204
+    assert not WebsiteContent.objects.filter(
+        website=sites[0], text_id=PERSON_ID
+    ).exists()
+    sibling.refresh_from_db()
+    assert sibling.deleted is None
+    sites[1].refresh_from_db()
+    assert not sites[1].has_unpublished_live
+
+
+def test_edit_of_an_unshared_type_reaches_no_other_site(
+    drf_client, global_admin_user, mocker, django_capture_on_commit_callbacks
+):
+    """Content of a type with no shared block is never copied across sites"""
+    mock_sync = mocker.patch("websites.shared_content.update_website_backend")
+    mocker.patch("websites.serializers.update_website_backend")
+    first, second = WebsiteFactory.create_batch(2, published=True)
+    WebsiteContentFactory.create(
+        website=first, type="page", text_id=PERSON_ID, title="Old"
+    )
+    other = WebsiteContentFactory.create(
+        website=second, type="page", text_id=PERSON_ID, title="Old"
+    )
+    drf_client.force_login(global_admin_user)
+    with django_capture_on_commit_callbacks(execute=True):
+        resp = drf_client.patch(
+            reverse(
+                "websites_content_api-detail",
+                kwargs={"parent_lookup_website": first.name, "text_id": PERSON_ID},
+            ),
+            data={"title": "New"},
+            format="json",
+        )
+    assert resp.status_code == 200
+    other.refresh_from_db()
+    assert other.title == "Old"
+    mock_sync.assert_not_called()
 
 
 def test_copy_related_content_into_sites(sites, starter):
