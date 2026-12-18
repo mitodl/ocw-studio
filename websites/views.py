@@ -7,6 +7,7 @@ import os
 from django.conf import settings
 from django.contrib.auth.models import Group
 from django.contrib.postgres.search import SearchQuery, SearchVector
+from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, F, OuterRef, Prefetch, Q, Value, When
 from django.utils.functional import cached_property
 from django.utils.text import slugify
@@ -89,6 +90,13 @@ from websites.serializers import (
     WebsiteUnpublishSerializer,
     WebsiteUrlSerializer,
     WebsiteWriteSerializer,
+)
+from websites.shared_content import (
+    find_shared_source,
+    get_shared_config,
+    lock_shared_text_id,
+    search_shared_content,
+    shared_values,
 )
 from websites.site_config_api import SiteConfig
 from websites.utils import (
@@ -849,6 +857,108 @@ class WebsiteContentViewSet(
         instance = serializer.save(updated_by=self.request.user)
         sync_website_content_references(instance)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=["get"], url_path="shared")
+    def shared(self, request, **kwargs):  # noqa: ARG002
+        """
+        Search other sites for content of a shared type that could be copied
+        into this one. Query params: type, q.
+        """
+        website = get_object_or_404(
+            Website.objects.select_related("starter"),
+            name=self.kwargs.get("parent_lookup_website"),
+        )
+        results = search_shared_content(
+            website,
+            request.query_params.get("type", ""),
+            request.query_params.get("q", ""),
+        )
+        return Response({"results": results})
+
+    @action(detail=False, methods=["post"], url_path="copy_shared")
+    def copy_shared(self, request, **kwargs):  # noqa: ARG002
+        """
+        Copy a shared piece of content from another site into this one,
+        keeping its text_id. Body: type, text_id.
+        """
+        website = get_object_or_404(
+            Website.objects.select_related("starter"),
+            name=self.kwargs.get("parent_lookup_website"),
+        )
+        content_type = request.data.get("type")
+        text_id = request.data.get("text_id")
+        shared = get_shared_config(website, content_type)
+        if not shared or not text_id:
+            raise ValidationError({"text_id": "No shared content with this id."})
+        try:
+            with transaction.atomic():
+                # Lock the copies before reading one, so an edit made on
+                # another site at the same moment is either read here or
+                # waits and then reaches the new copy.
+                lock_shared_text_id(shared, content_type, text_id)
+                source = find_shared_source(website, content_type, text_id)
+                if source is None:
+                    raise ValidationError(
+                        {"text_id": "No shared content with this id."}
+                    )
+                values = shared_values(source, shared)
+                instance = self._copy_shared_into(
+                    website, content_type, text_id, values
+                )
+        except IntegrityError as exc:
+            # Copied in by another request at the same moment.
+            raise ValidationError(
+                {"text_id": "This site already has this content."}
+            ) from exc
+        update_website_backend(website)
+        serializer = WebsiteContentDetailSerializer(
+            instance, context=self.get_serializer_context()
+        )
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    def _copy_shared_into(self, website, content_type, text_id, values):
+        """Create this site's copy of shared content, or restore a removed one"""
+        shared = get_shared_config(website, content_type)
+        existing = WebsiteContent.all_objects.filter(
+            website=website, text_id=text_id
+        ).first()
+        if existing is not None and (
+            existing.deleted is None or existing.type != content_type
+        ):
+            raise ValidationError({"text_id": "This site already has this content."})
+        if existing is not None:
+            # Removed from this site earlier (a soft delete): bring it back,
+            # keeping the values that belong to this site.
+            existing.undelete()
+            local_fields = set(shared.get("local_fields") or [])
+            metadata = {
+                **values["metadata"],
+                **{
+                    key: value
+                    for key, value in (existing.metadata or {}).items()
+                    if key in local_fields
+                },
+            }
+            existing.title = values["title"]
+            existing.markdown = values["markdown"]
+            existing.metadata = metadata
+            existing.updated_by = self.request.user
+            existing.save()
+            return existing
+        derived = _get_derived_website_content_data(
+            request_data={"type": content_type, "text_id": text_id, **values},
+            site_config=SiteConfig(website.starter.config),
+            website_pk=website.pk,
+        )
+        return WebsiteContent.objects.create(
+            website=website,
+            type=content_type,
+            text_id=text_id,
+            owner=self.request.user,
+            updated_by=self.request.user,
+            **values,
+            **derived,
+        )
 
     def perform_update(self, serializer):
         """
