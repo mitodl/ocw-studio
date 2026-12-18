@@ -8,6 +8,8 @@ import factory
 import pytest
 import pytz
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.text import slugify
 from github import GithubException
@@ -112,6 +114,52 @@ def test_websites_endpoint_list(drf_client, filter_by_type, websites, settings):
         assert resp.data.get("results")[idx][
             "first_published_to_production"
         ] <= now.strftime(ISO_8601_FORMAT)
+
+
+def _make_course_with_metadata(course_starter, term, year, course_number="18.01"):
+    """
+    Create a published course site with a sitemetadata record holding its course
+    number, term and year
+    """
+    site = WebsiteFactory.create(published=True, starter=course_starter)
+    WebsiteContentFactory.create(
+        website=site,
+        type=CONTENT_TYPE_METADATA,
+        metadata={"primary_course_number": course_number, "term": term, "year": year},
+    )
+    return site
+
+
+def test_websites_endpoint_list_course_info(drf_client, course_starter):
+    """
+    The listing surfaces the course number, term and year from each site's
+    sitemetadata record
+    """
+    site = _make_course_with_metadata(course_starter, "Fall", "2005", "16.63J")
+    resp = drf_client.get(reverse("websites_api-list"))
+    result = next(r for r in resp.data["results"] if r["uuid"] == str(site.uuid))
+    assert result["course_number"] == "16.63J"
+    assert result["term"] == "Fall"
+    assert result["year"] == "2005"
+
+
+def test_websites_endpoint_list_term_year_no_n_plus_one(drf_client, course_starter):
+    """Adding more course sites doesn't add queries -- the metadata is prefetched"""
+    list_url = reverse("websites_api-list")
+    _make_course_with_metadata(course_starter, "Fall", "2005")
+    # warm up per-process caches (e.g. content types) so the counts below are
+    # comparable rather than skewed by the first request of the test
+    drf_client.get(list_url)
+
+    with CaptureQueriesContext(connection) as ctx_one:
+        drf_client.get(list_url)
+
+    for _ in range(4):
+        _make_course_with_metadata(course_starter, "Spring", "2010")
+    with CaptureQueriesContext(connection) as ctx_many:
+        drf_client.get(list_url)
+
+    assert len(ctx_many.captured_queries) == len(ctx_one.captured_queries)
 
 
 def test_websites_endpoint_list_permissions(drf_client, permission_groups, settings):
@@ -676,6 +724,36 @@ def test_website_endpoint_empty_search(drf_client):
     resp = drf_client.get(reverse("websites_api-list"), {"search": ""})
     expected_uuids = sorted([str(site.uuid) for site in Website.objects.all()])
     assert expected_uuids == sorted([site["uuid"] for site in resp.data["results"]])
+
+
+def test_website_endpoint_url_path_filter(drf_client):
+    """The url_path param narrows the listing to the sites with exactly those paths"""
+    superuser = UserFactory.create(is_superuser=True)
+    drf_client.force_login(superuser)
+    first = WebsiteFactory.create(url_path="courses/18-01-calculus-fall-2005")
+    second = WebsiteFactory.create(url_path="courses/16-63j-system-safety-spring-2016")
+    # a path that merely contains a requested one must not match
+    WebsiteFactory.create(url_path="courses/18-01-calculus-fall-2005-2")
+    WebsiteFactory.create(url_path="courses/other-course")
+
+    resp = drf_client.get(
+        reverse("websites_api-list"),
+        {"url_path": [first.url_path, second.url_path]},
+    )
+
+    assert resp.status_code == 200
+    assert sorted(site["uuid"] for site in resp.data["results"]) == sorted(
+        [str(first.uuid), str(second.uuid)]
+    )
+
+
+def test_website_endpoint_url_path_filter_ignores_blank(drf_client):
+    """A blank url_path param doesn't filter the listing down to nothing"""
+    superuser = UserFactory.create(is_superuser=True)
+    drf_client.force_login(superuser)
+    WebsiteFactory.create_batch(3)
+    resp = drf_client.get(reverse("websites_api-list"), {"url_path": ""})
+    assert resp.data["count"] == Website.objects.count()
 
 
 def test_websites_autogenerate_name(drf_client):
