@@ -54,6 +54,9 @@ class Command(WebsiteFilterCommand):
         field, content_type = options["field"], options["type"]
         order_field, dry_run = options["order_field"], options["dry_run"]
 
+        if not Website.objects.filter(name=options["source"]).exists():
+            self.stderr.write(f"No site named {options['source']}.")
+            return
         sources = {
             content.text_id: content
             for content in WebsiteContent.objects.filter(

@@ -9,16 +9,21 @@ copies on other sites, and keeps them in step when one is edited.
 Nothing here is specific to any one content type; the config decides.
 """
 
+import logging
 import re
 from collections import defaultdict
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Func, Q, TextField, Value
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Lower
 from mitol.common.utils.datetime import now_in_utc
 
 from content_sync.api import update_website_backend, upsert_content_sync_state
 from websites.models import Website, WebsiteContent
 from websites.site_config_api import SiteConfig
+
+log = logging.getLogger(__name__)
 
 SEARCH_LIMIT = 20
 MAX_QUERY_TOKENS = 6
@@ -51,32 +56,105 @@ def tokenize(text: str) -> list[str]:
     ]
 
 
-def _match_values(row: dict, match_fields: list[str]) -> list[str]:
-    """Words of the fields a search runs against"""
+def squash(text: str) -> str:
+    """Lowercase text with everything but letters and digits removed"""
+    return re.sub(r"[\W_]+", "", (text or "").lower())
+
+
+def typed_terms(query: str, ignore_words: list[str]) -> list[tuple[str, list[str]]]:
+    """
+    Split typed text into terms, each as (squashed form, its words).
+
+    A term is a run of text between spaces or commas. "O'Brien" gives
+    ("obrien", ["brien"]) and "Jean-Luc" gives ("jeanluc", ["jean", "luc"]),
+    so a name matches whether or not it was stored with its punctuation.
+    Terms listed in ``ignore_words``, one-letter terms and repeats are dropped.
+    """
+    ignored = {squash(word) for word in ignore_words}
+    terms = {}
+    for chunk in re.split(r"[\s,;]+", query or ""):
+        squashed = squash(chunk)
+        if len(squashed) < MIN_TOKEN_LENGTH or squashed in ignored:
+            continue
+        terms.setdefault(squashed, tokenize(chunk))
+    return list(terms.items())[:MAX_QUERY_TOKENS]
+
+
+def _match_words(row: dict, match_fields: list[str]) -> set[str]:
+    """
+    Words of the fields a search runs against.
+
+    Each run of text is included both split at its punctuation and squashed,
+    so "O'Brien" gives "brien" and "obrien".
+    """
     metadata = row["metadata"] or {}
-    if not match_fields:
-        return tokenize(row["title"])
-    words = []
-    for field in match_fields:
-        words.extend(tokenize(str(metadata.get(field) or "")))
+    values = (
+        [str(metadata.get(field) or "") for field in match_fields]
+        if match_fields
+        else [row["title"] or ""]
+    )
+    words = set()
+    for value in values:
+        words.update(tokenize(value))
+        words.update(squash(chunk) for chunk in value.split())
+    words.discard("")
     return words
 
 
-def _score(tokens: list[str], words: list[str]) -> int:
-    """How many typed tokens start one of the content's words"""
-    return sum(1 for token in tokens if any(word.startswith(token) for word in words))
+def _term_matches(term: tuple[str, list[str]], words: set[str]) -> bool:
+    """Whether a typed term starts a word, squashed or as all of its parts"""
+    squashed, parts = term
+    if any(word.startswith(squashed) for word in words):
+        return True
+    return bool(parts) and all(
+        any(word.startswith(part) for word in words) for part in parts
+    )
 
 
-def _token_filter(tokens: list[str], match_fields: list[str]) -> Q:
-    """Build a filter for content that contains any typed token"""
-    token_filter = Q()
-    for token in tokens:
-        if match_fields:
-            for field in match_fields:
-                token_filter |= Q(**{f"metadata__{field}__icontains": token})
-        else:
-            token_filter |= Q(title__icontains=token)
-    return token_filter
+def _score(terms: list[tuple[str, list[str]]], words: set[str]) -> int:
+    """How many typed terms the content matches"""
+    return sum(1 for term in terms if _term_matches(term, words))
+
+
+def _squashed_column(field: str | None):
+    """Return a database expression for a match field without its punctuation"""
+    column = KeyTextTransform(field, "metadata") if field else "title"
+    return Func(
+        Lower(column),
+        Value(r"[^[:alnum:][:space:]]"),
+        Value(""),
+        Value("g"),
+        function="regexp_replace",
+        output_field=TextField(),
+    )
+
+
+def _term_filter(queryset, terms: list[tuple[str, list[str]]], match_fields):
+    """
+    Narrow a queryset to content that could match any typed term.
+
+    This is looser than ``_term_matches``; it only keeps the rows read small.
+    """
+    fields = match_fields or [None]
+    annotations = {
+        f"squashed_{index}": _squashed_column(field)
+        for index, field in enumerate(fields)
+    }
+    term_filter = Q()
+    for squashed, parts in terms:
+        for index, field in enumerate(fields):
+            term_filter |= Q(**{f"squashed_{index}__contains": squashed})
+            raw = f"metadata__{field}__icontains" if field else "title__icontains"
+            for part in parts:
+                term_filter |= Q(**{raw: part})
+    return queryset.annotate(**annotations).filter(term_filter)
+
+
+def _published(queryset):
+    """Narrow content to sites that are published now"""
+    return queryset.filter(
+        website__publish_date__isnull=False, website__unpublish_status__isnull=True
+    )
 
 
 def _copies_queryset(shared: dict, content_type: str):
@@ -100,23 +178,18 @@ def search_shared_content(website: Website, content_type: str, query: str) -> li
     shared = get_shared_config(website, content_type)
     if not shared:
         return []
-    ignored = {
-        token for word in shared.get("ignore_words") or [] for token in tokenize(word)
-    }
-    tokens = [token for token in tokenize(query) if token not in ignored]
-    tokens = list(dict.fromkeys(tokens))[:MAX_QUERY_TOKENS]
-    if not tokens:
+    terms = typed_terms(query, shared.get("ignore_words") or [])
+    if not terms:
         return []
     match_fields = shared.get("match_fields") or []
 
-    queryset = (
-        _copies_queryset(shared, content_type)
-        .exclude(website=website)
-        .filter(_token_filter(tokens, match_fields))
-        .order_by("-updated_on")
-    )
+    queryset = _term_filter(
+        _copies_queryset(shared, content_type).exclude(website=website),
+        terms,
+        match_fields,
+    ).order_by("-updated_on")
     if shared.get("published_only"):
-        queryset = queryset.filter(website__publish_date__isnull=False)
+        queryset = _published(queryset)
 
     already_here = set(
         WebsiteContent.objects.filter(website=website, type=content_type).values_list(
@@ -147,7 +220,7 @@ def search_shared_content(website: Website, content_type: str, query: str) -> li
         )
         if text_id in groups:
             continue  # the first seen is the most recently updated copy
-        score = _score(tokens, _match_values(row, match_fields))
+        score = _score(terms, _match_words(row, match_fields))
         if score:
             groups[text_id] = (score, row)
 
@@ -182,8 +255,21 @@ def find_shared_source(
         .exclude(website=website)
     )
     if shared.get("published_only"):
-        queryset = queryset.filter(website__publish_date__isnull=False)
+        queryset = _published(queryset)
     return queryset.order_by("-updated_on").first()
+
+
+def shared_text_id_in_use(website: Website, content_type: str, text_id: str) -> bool:
+    """Whether another site already holds shared content with this text_id"""
+    shared = get_shared_config(website, content_type)
+    if not shared or not text_id:
+        return False
+    return (
+        _copies_queryset(shared, content_type)
+        .filter(text_id=text_id)
+        .exclude(website=website)
+        .exists()
+    )
 
 
 def shared_values(source: WebsiteContent, shared: dict) -> dict:
@@ -200,30 +286,50 @@ def shared_values(source: WebsiteContent, shared: dict) -> dict:
     }
 
 
+def lock_shared_text_id(shared: dict, content_type: str, text_id: str, *, also=None):
+    """
+    Lock every copy of a shared thing, in primary key order.
+
+    ``also`` is a copy to lock with them whatever its site's starter. Returns
+    the ids of the sites that hold a locked copy.
+    """
+    copies = Q(
+        type=content_type,
+        text_id=text_id,
+        website__starter__slug__in=shared.get("starters") or [],
+    )
+    if also is not None:
+        copies |= Q(pk=also.pk)
+    rows = list(
+        WebsiteContent.objects.filter(copies)
+        .order_by("pk")
+        .select_for_update(of=("self",))
+        .values_list("pk", "website_id")
+    )
+    return {website_id for _, website_id in rows}
+
+
 def lock_shared_copies(instance: WebsiteContent) -> bool:
     """
-    Lock every copy of a shared thing, this one included, in a fixed order.
+    Lock what an edit of shared content writes, in a fixed order.
 
-    Call first thing inside the transaction that edits ``instance``. Taking
-    the locks in primary key order, before any copy is written, is what stops
-    two edits of the same thing on different sites from deadlocking: the
-    second waits here until the first commits. Returns False for content that
-    is not shared.
+    Call first thing inside the transaction that edits ``instance``. An edit
+    writes every copy, and the row of every site that holds one (to flag it
+    as changed). Taking all of those locks up front, copies first and then
+    sites, each in primary key order, means two edits that overlap wait for
+    each other here and cannot deadlock. Returns False for content that is
+    not shared.
     """
     shared = get_shared_config(instance.website, instance.type)
     if not shared:
         return False
+    website_ids = lock_shared_text_id(
+        shared, instance.type, instance.text_id, also=instance
+    )
     list(
-        WebsiteContent.objects.filter(
-            Q(pk=instance.pk)
-            | Q(
-                type=instance.type,
-                text_id=instance.text_id,
-                website__starter__slug__in=shared.get("starters") or [],
-            )
-        )
+        Website.objects.filter(pk__in=website_ids)
         .order_by("pk")
-        .select_for_update(of=("self",))
+        .select_for_update(no_key=True)
         .values_list("pk", flat=True)
     )
     return True
@@ -294,6 +400,18 @@ def propagate_shared_content(instance: WebsiteContent, user=None) -> list[Websit
 
 
 def queue_backend_sync(websites: list[Website]):
-    """Queue a content sync for each site once the current transaction commits"""
+    """
+    Queue a content sync for each site once the current transaction commits.
+
+    A site whose sync cannot be queued is logged and does not stop the rest.
+    Its content is already marked as changed, so its next sync picks it up.
+    """
+
+    def _queue(website):
+        try:
+            update_website_backend(website)
+        except Exception:  # pylint: disable=broad-except
+            log.exception("Could not queue a content sync for %s", website.name)
+
     for website in websites:
-        transaction.on_commit(lambda site=website: update_website_backend(site))
+        transaction.on_commit(lambda site=website: _queue(site))

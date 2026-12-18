@@ -94,6 +94,7 @@ from websites.serializers import (
 from websites.shared_content import (
     find_shared_source,
     get_shared_config,
+    lock_shared_text_id,
     search_shared_content,
     shared_values,
 )
@@ -887,12 +888,20 @@ class WebsiteContentViewSet(
         content_type = request.data.get("type")
         text_id = request.data.get("text_id")
         shared = get_shared_config(website, content_type)
-        source = find_shared_source(website, content_type, text_id)
-        if not shared or source is None:
+        if not shared or not text_id:
             raise ValidationError({"text_id": "No shared content with this id."})
-        values = shared_values(source, shared)
         try:
             with transaction.atomic():
+                # Lock the copies before reading one, so an edit made on
+                # another site at the same moment is either read here or
+                # waits and then reaches the new copy.
+                lock_shared_text_id(shared, content_type, text_id)
+                source = find_shared_source(website, content_type, text_id)
+                if source is None:
+                    raise ValidationError(
+                        {"text_id": "No shared content with this id."}
+                    )
+                values = shared_values(source, shared)
                 instance = self._copy_shared_into(
                     website, content_type, text_id, values
                 )

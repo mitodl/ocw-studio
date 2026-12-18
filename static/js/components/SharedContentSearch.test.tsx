@@ -26,7 +26,7 @@ const makeResult = (
 
 describe("SharedContentSearch", () => {
   const baseUrl = siteApiContentUrl.param({ name: "my-site" }).toString()
-  let onCopied: jest.Mock
+  let onCopied: jest.Mock, onSelectionChange: jest.Mock
 
   const mockResults = (results: SharedContentResult[]) =>
     debouncedFetch.mockResolvedValue({
@@ -41,6 +41,7 @@ describe("SharedContentSearch", () => {
         contentType="instructor"
         labelSingular="Instructor"
         onCopied={onCopied}
+        onSelectionChange={onSelectionChange}
       />,
     )
 
@@ -52,6 +53,7 @@ describe("SharedContentSearch", () => {
 
   beforeEach(() => {
     onCopied = jest.fn()
+    onSelectionChange = jest.fn()
     debouncedFetch.mockReset()
     global.mockFetch.mockReset()
   })
@@ -101,7 +103,8 @@ describe("SharedContentSearch", () => {
     expect(
       screen.getByText(/on 7 sites: 2\.02, 3\.03, \.\.\./),
     ).toBeInTheDocument()
-    expect(screen.getByText(/not one of these/i)).toBeInTheDocument()
+    expect(screen.getByLabelText(/none of these/i)).toBeChecked()
+    expect(onSelectionChange).toHaveBeenLastCalledWith(false)
   })
 
   it("copies the chosen match into the site and reports it", async () => {
@@ -114,7 +117,11 @@ describe("SharedContentSearch", () => {
     renderSearch()
     const user = await typeQuery("ada")
 
-    await user.click(await screen.findByRole("button", { name: "Use this" }))
+    await user.click(await screen.findByLabelText(/Prof\. Ada Lovelace/))
+    expect(onSelectionChange).toHaveBeenLastCalledWith(true)
+    await user.click(
+      screen.getByRole("button", { name: "Add Prof. Ada Lovelace" }),
+    )
 
     await waitFor(() => expect(onCopied).toHaveBeenCalledWith(copied))
     expect(global.mockFetch).toHaveBeenCalledWith(
@@ -132,12 +139,77 @@ describe("SharedContentSearch", () => {
     renderSearch()
     const user = await typeQuery("ada")
 
-    await user.click(await screen.findByRole("button", { name: "Use this" }))
+    await user.click(await screen.findByLabelText(/Prof\. Ada Lovelace/))
+    expect(onSelectionChange).toHaveBeenLastCalledWith(true)
+    await user.click(
+      screen.getByRole("button", { name: "Add Prof. Ada Lovelace" }),
+    )
 
     expect(
       await screen.findByText("Could not add this instructor."),
     ).toBeInTheDocument()
     expect(onCopied).not.toHaveBeenCalled()
+  })
+
+  it("lets the buttons be used again after a network error", async () => {
+    mockResults([makeResult()])
+    global.mockFetch.mockRejectedValue(new TypeError("Failed to fetch"))
+    renderSearch()
+    const user = await typeQuery("ada")
+
+    await user.click(await screen.findByLabelText(/Prof\. Ada Lovelace/))
+    const button = screen.getByRole("button", {
+      name: "Add Prof. Ada Lovelace",
+    })
+    await user.click(button)
+
+    expect(
+      await screen.findByText("Could not add this instructor."),
+    ).toBeInTheDocument()
+    expect(button).toBeEnabled()
+  })
+
+  it.each(["Clear selection", "none of these", "typing"])(
+    "clears the selection with: %s",
+    async (how) => {
+      mockResults([makeResult()])
+      renderSearch()
+      const user = await typeQuery("ada")
+      await user.click(await screen.findByLabelText(/Prof\. Ada Lovelace/))
+      expect(onSelectionChange).toHaveBeenLastCalledWith(true)
+
+      if (how === "Clear selection") {
+        await user.click(screen.getByRole("button", { name: how }))
+      } else if (how === "none of these") {
+        await user.click(screen.getByLabelText(/none of these/i))
+      } else {
+        await user.type(
+          screen.getByLabelText(/search existing instructors/i),
+          "x",
+        )
+      }
+
+      await waitFor(() =>
+        expect(onSelectionChange).toHaveBeenLastCalledWith(false),
+      )
+      expect(screen.queryByRole("button", { name: /^Add / })).toBeNull()
+    },
+  )
+
+  it("ignores results that arrive for text no longer typed", async () => {
+    let resolveFirst: (value: Response) => void = () => undefined
+    debouncedFetch.mockReturnValueOnce(
+      new Promise<Response>((resolve) => (resolveFirst = resolve)),
+    )
+    renderSearch()
+    const user = await typeQuery("ad")
+    await user.clear(screen.getByLabelText(/search existing instructors/i))
+    resolveFirst({
+      ok: true,
+      json: async () => ({ results: [makeResult()] }),
+    } as Response)
+    await waitFor(() => expect(debouncedFetch).toHaveBeenCalled())
+    expect(screen.queryByText("Prof. Ada Lovelace")).toBeNull()
   })
 
   it("shows an error when the search fails", async () => {

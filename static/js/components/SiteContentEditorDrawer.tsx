@@ -72,6 +72,8 @@ export default function SiteContentEditorDrawer(
 
   const labelSingular = configItem.label_singular ?? singular(configItem.label)
 
+  const [sharedSelected, setSharedSelected] = useState(false)
+
   // After copying shared content from another site, refresh the listing and
   // open the copy for editing so any site-specific fields can be filled in.
   const onSharedContentCopied = useCallback(
@@ -117,16 +119,24 @@ export default function SiteContentEditorDrawer(
                   contentType={configItem.name}
                   labelSingular={labelSingular}
                   onCopied={onSharedContentCopied}
+                  onSelectionChange={setSharedSelected}
                 />
               ) : null}
-              <SiteContentEditor
-                loadContent={true}
-                configItem={configItem}
-                editorState={drawerState}
-                dismiss={closeDrawer}
-                fetchWebsiteContentListing={fetchWebsiteContentListing}
-                setDirty={setDirty}
-              />
+              {/* Off while an existing item is chosen to be copied in */}
+              <fieldset
+                className="border-0 p-0 m-0"
+                style={{ minWidth: 0 }}
+                disabled={sharedSelected}
+              >
+                <SiteContentEditor
+                  loadContent={true}
+                  configItem={configItem}
+                  editorState={drawerState}
+                  dismiss={closeDrawer}
+                  fetchWebsiteContentListing={fetchWebsiteContentListing}
+                  setDirty={setDirty}
+                />
+              </fieldset>
             </div>
           ) : null
         }

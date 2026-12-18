@@ -87,6 +87,7 @@ interface CapturedSearchProps {
   websiteName: string
   contentType: string
   onCopied: (content: { text_id: string }) => void
+  onSelectionChange: (selected: boolean) => void
 }
 
 let capturedSearchProps: CapturedSearchProps | null = null
@@ -301,6 +302,16 @@ describe("SiteContentEditorDrawer", () => {
       useParams.mockReturnValue({ uuid: contentItem.text_id })
       await renderComponent()
       expect(screen.queryByTestId("shared-content-search")).toBeNull()
+    })
+
+    it("turns the form off while an existing item is chosen", async () => {
+      await renderComponent()
+      const fieldset = document.querySelector("fieldset")!
+      expect(fieldset).toBeEnabled()
+      act(() => capturedSearchProps!.onSelectionChange(true))
+      expect(fieldset).toBeDisabled()
+      act(() => capturedSearchProps!.onSelectionChange(false))
+      expect(fieldset).toBeEnabled()
     })
 
     it("refreshes the listing and opens the copy for editing", async () => {

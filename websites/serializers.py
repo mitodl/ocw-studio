@@ -50,6 +50,7 @@ from websites.shared_content import (
     lock_shared_copies,
     propagate_shared_content,
     queue_backend_sync,
+    shared_text_id_in_use,
 )
 from websites.site_config_api import SiteConfig
 from websites.utils import permissions_group_name_for_role
@@ -919,6 +920,19 @@ class WebsiteContentCreateSerializer(
             for field in ["is_page_content", "filename", "dirpath", "text_id"]
             if field in self.context
         }
+        text_id = added_context_data.get("text_id") or validated_data.get("text_id")
+        if text_id and shared_text_id_in_use(
+            Website.objects.select_related("starter").get(
+                pk=self.context["website_id"]
+            ),
+            validated_data.get("type"),
+            text_id,
+        ):
+            # The same text_id on two sites means the same thing, so a copy
+            # has to be made from the existing one, not typed in.
+            raise serializers.ValidationError(
+                {"text_id": "Another site already has content with this id."}
+            )
         if validated_data.get("type") == CONTENT_TYPE_RESOURCE:
             update_youtube_thumbnail(
                 self.context["website_id"], validated_data.get("metadata")
