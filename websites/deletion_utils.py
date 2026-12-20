@@ -1,3 +1,5 @@
+"""Delete website resources and their associated Google Drive and S3 files."""
+
 import logging
 
 from mitol.common.utils.datetime import now_in_utc
@@ -35,7 +37,7 @@ def delete_resource(content: WebsiteContent):
     if drive_file:
         if drive_file.file_id:
             delete_drive_file_from_gdrive(drive_file.file_id)
-            if content.file:
+            if content.file and drive_file.s3_key:
                 delete_s3_objects.delay(key=drive_file.s3_key)
         delete_drive_file(drive_file, sync_datetime=now_in_utc())
     content.delete()

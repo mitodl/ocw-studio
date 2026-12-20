@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -1059,10 +1060,11 @@ def rename_setup(settings, ocw_course_config, mocker):
     """Create the source PDF and isolate S3 and Git sync"""
     settings.ENVIRONMENT = "test"
     settings.AWS_STORAGE_BUCKET_NAME = "test-bucket"
+    site = WebsiteFactory.create(starter__config=ocw_course_config)
     source = WebsiteContentFactory.create(
-        website__starter__config=ocw_course_config,
+        website=site,
         type=CONTENT_TYPE_RESOURCE,
-        file="test/path/old_name.pdf",
+        file=f"{site.s3_path}/old_name.pdf",
         filename="old_name_pdf",
     )
     drive_file = DriveFileFactory.create(
@@ -1079,12 +1081,19 @@ def rename_destination(rename_setup, request):
     """Occupy the new key with a distinct resource and different bytes"""
     drive_file, bucket, _ = rename_setup
     site = drive_file.website
-    key = "test/path/new_name.pdf"
+    key = f"{site.s3_path}/new_name.pdf"
     destination = WebsiteContentFactory.create(
         website=site, type=CONTENT_TYPE_RESOURCE, file=key
     )
     if request.param:
-        DriveFileFactory.create(website=site, resource=destination, s3_key=key)
+        DriveFileFactory.create(
+            website=site,
+            resource=destination,
+            s3_key=key,
+            name="new_name.pdf",
+            mime_type="application/pdf",
+            status=DriveFileStatus.COMPLETE,
+        )
     bucket.put_object(Key=key, Body=b"destination")
     return destination
 
@@ -1117,7 +1126,8 @@ def _rename_and_check_move(drive_file, bucket):
     drive_file.refresh_from_db()
     assert source.deleted is None
     assert drive_file.resource_id == source.pk
-    assert source.file.name == drive_file.s3_key == "test/path/new_name.pdf"
+    expected_key = f"{source.website.s3_path}/new_name.pdf"
+    assert source.file.name == drive_file.s3_key == expected_key
     assert source.filename == "new_name"
     assert _bucket_contents(bucket) == {drive_file.s3_key: original}
 
@@ -1153,14 +1163,109 @@ def test_rename_file_same_name(rename_setup):
     _assert_rename_rejected(rename_setup, drive_file.resource, message)
 
 
-def test_rename_file_overwrites_unused_destination(rename_setup, rename_destination):
+@pytest.mark.parametrize("case", ["same_site", "cross_site", "other_site_only"])
+def test_rename_file_shared_destination(rename_setup, case):
+    """Reject a destination shared by resources or owned by another site."""
+    source, bucket, _ = rename_setup
+    site = source.website
+    key = f"{site.s3_path}/new_name.pdf"
+    if case != "other_site_only":
+        WebsiteContentFactory.create(website=site, type=CONTENT_TYPE_RESOURCE, file=key)
+    owner = site if case == "same_site" else WebsiteFactory.create()
+    destination = WebsiteContentFactory.create(
+        website=owner, type=CONTENT_TYPE_RESOURCE, file=f"/{key}"
+    )
+    DriveFileFactory.create(website=owner, resource=destination, s3_key=key)
+    bucket.put_object(Key=key, Body=b"destination")
+
+    error = _assert_rename_rejected(
+        rename_setup, destination, "Destination file is shared"
+    )
+    assert owner.name in error
+    assert destination.text_id in error
+
+
+@pytest.mark.parametrize("prefix", ["", "/"], ids=["plain", "leading_slash"])
+def test_rename_file_overwrites_unused_destination(
+    rename_setup, rename_destination, prefix
+):
     """A page linking to the source does not block replacement of the destination"""
     drive_file, bucket, backend = rename_setup
+    rename_destination.file = f"{prefix}{rename_destination.file.name}"
+    rename_destination.save(update_fields=["file"])
     _page_linking_to(drive_file.resource)
     _rename_and_check_move(drive_file, bucket)
     assert WebsiteContent.deleted_objects.filter(pk=rename_destination.pk).exists()
     backend.assert_called_once_with(drive_file.website)
     backend.return_value.sync_all_content_to_backend.assert_called_once_with()
+
+
+@pytest.fixture
+def overwritten_destination(rename_setup, rename_destination):
+    """Overwrite a Drive-backed resource and reload its DriveFile."""
+    source, bucket, _ = rename_setup
+    _rename_and_check_move(source, bucket)
+    destination = DriveFile.objects.get(resource=rename_destination)
+    assert destination.s3_key is None
+    return source, destination, bucket, _bucket_contents(bucket)
+
+
+def _assert_renamed_file_intact(source, bucket, expected):
+    assert _bucket_contents(bucket) == expected
+    renamed_key = source.s3_key
+    source.refresh_from_db()
+    assert source.resource.deleted is None
+    assert source.resource.file.name == source.s3_key == renamed_key
+
+
+@pytest.mark.parametrize("rename_destination", [True], indirect=True)
+def test_rename_file_survives_destination_edit(overwritten_destination, mocker):
+    """Editing the original Drive file uploads it to a separate key."""
+    source, destination, bucket, expected = overwritten_destination
+    mocker.patch.object(api, "GDriveStreamReader", return_value=BytesIO(b"edited"))
+    mocker.patch.object(api, "get_pdf_title", return_value=destination.name)
+
+    api.stream_to_s3(destination)
+    create_gdrive_resource_content(destination)
+
+    destination.refresh_from_db()
+    assert destination.status == DriveFileStatus.COMPLETE
+    assert destination.s3_key != source.s3_key
+    assert destination.resource.file.name == destination.s3_key
+    expected[destination.s3_key] = b"edited"
+    _assert_renamed_file_intact(source, bucket, expected)
+
+
+@pytest.mark.parametrize("rename_destination", [True], indirect=True)
+def test_rename_file_survives_destination_delete(overwritten_destination):
+    """Deleting the original Drive file leaves the renamed object intact."""
+    source, destination, bucket, expected = overwritten_destination
+    destination_id = destination.pk
+    api.delete_drive_file(destination, sync_datetime=now_in_utc())
+    assert not DriveFile.objects.filter(pk=destination_id).exists()
+    _assert_renamed_file_intact(source, bucket, expected)
+
+
+def test_rename_file_survives_failed_upload(rename_setup, mocker):
+    """A failed upload holding the new key re-uploads to a separate key."""
+    source, bucket, _ = rename_setup
+    failed = DriveFileFactory.create(
+        website=source.website,
+        s3_key=f"{source.website.s3_path}/new_name.pdf",
+        name="new_name.pdf",
+        mime_type="application/pdf",
+        status=DriveFileStatus.FAILED,
+    )
+    _rename_and_check_move(source, bucket)
+    expected = _bucket_contents(bucket)
+    mocker.patch.object(api, "GDriveStreamReader", return_value=BytesIO(b"failed"))
+
+    failed.refresh_from_db()
+    api.stream_to_s3(failed)
+
+    assert failed.s3_key != source.s3_key
+    expected[failed.s3_key] = b"failed"
+    _assert_renamed_file_intact(source, bucket, expected)
 
 
 @pytest.mark.parametrize("link_to", [_page_linking_to, _video_using_transcript])
@@ -1171,6 +1276,18 @@ def test_rename_file_in_use(rename_setup, rename_destination, link_to):
         rename_setup, rename_destination, "Not renaming file due to dependencies"
     )
     assert referrer.text_id in error
+
+
+@pytest.mark.parametrize("rename_destination", [True], indirect=True)
+def test_rename_file_in_use_with_leading_slash(rename_setup, rename_destination):
+    """Reject a referenced resource whose file path starts with a slash."""
+    rename_destination.file = f"/{rename_destination.file.name}"
+    rename_destination.save(update_fields=["file"])
+    _page_linking_to(rename_destination)
+
+    _assert_rename_rejected(
+        rename_setup, rename_destination, "Not renaming file due to dependencies"
+    )
 
 
 @pytest.mark.parametrize("deleted_drive_files_count", [0, 5, 10])
