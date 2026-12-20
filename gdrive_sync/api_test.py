@@ -461,16 +461,29 @@ def test_process_file_result_update(settings, mocker, status, same_checksum, sam
     )
 
 
-@pytest.mark.parametrize("replace_file", [True, False])
-def test_process_file_result_replace_file(settings, mocker, replace_file):
+@pytest.mark.parametrize(
+    ("replace_file", "other_owner"),
+    [(True, None), (True, "resource"), (True, "drive_file"), (False, None)],
+)
+def test_process_file_result_replace_file(settings, mocker, replace_file, other_owner):
     """
     If replace_file is True, the file on the same path should be replaced with the new file.
     Otherwise, a new file should be created.
     """
     settings.DRIVE_SHARED_ID = "test_drive"
     settings.DRIVE_UPLOADS_PARENT_FOLDER_ID = "parent"
-    mocker.patch("main.s3_utils.boto3")
+    delete = mocker.patch("gdrive_sync.signals.delete_s3_objects")
     website = WebsiteFactory.create()
+    key = f"{website.s3_path}/file.jpg"
+    resource = WebsiteContentFactory.create(
+        website=website, type=CONTENT_TYPE_RESOURCE, file=key
+    )
+    if other_owner == "resource":
+        WebsiteContentFactory.create(
+            website=website, type=CONTENT_TYPE_RESOURCE, file=f"/{key}"
+        )
+    elif other_owner == "drive_file":
+        DriveFileFactory.create(s3_key=key)
     parent_tree = [
         {
             "id": "parent",
@@ -491,6 +504,10 @@ def test_process_file_result_replace_file(settings, mocker, replace_file):
     )
     drive_file = DriveFileFactory.create(
         file_id="old_file_id",
+        name="file.jpg",
+        mime_type="image/jpeg",
+        resource=resource,
+        s3_key=key,
         website=website,
         drive_path="/".join([section["name"] for section in parent_tree]),
     )
@@ -505,11 +522,14 @@ def test_process_file_result_replace_file(settings, mocker, replace_file):
         "md5Checksum": "check-sum-",
         "trashed": False,
     }
-    process_file_result(file_result, website=website, replace_file=replace_file)
+    result = process_file_result(file_result, website, replace_file=replace_file)
     count = DriveFile.objects.filter(name=drive_file.name).count()
     assert count == (1 if replace_file else 2)
     if replace_file:
         assert DriveFile.objects.filter(pk=drive_file.file_id).first() is None
+        assert result.resource_id == resource.pk
+        assert result.s3_key == (None if other_owner else key)
+        delete.delay.assert_not_called()
 
 
 def test_walk_gdrive_folder(mocker):
@@ -1233,6 +1253,27 @@ def test_rename_file_survives_destination_edit(overwritten_destination, mocker):
     assert destination.s3_key != source.s3_key
     assert destination.resource.file.name == destination.s3_key
     expected[destination.s3_key] = b"edited"
+    _assert_renamed_file_intact(source, bucket, expected)
+
+
+@pytest.mark.parametrize("rename_destination", [True], indirect=True)
+@pytest.mark.parametrize("prefix", ["", "/"], ids=["plain", "leading_slash"])
+def test_destination_edit_skips_occupied_suffix(
+    overwritten_destination, mocker, prefix
+):
+    """A re-upload must preserve both the renamed file and a Studio-only file."""
+    source, destination, bucket, expected = overwritten_destination
+    base = f"{source.website.s3_path}/new_name"
+    WebsiteContentFactory.create(
+        website=source.website, type=CONTENT_TYPE_RESOURCE, file=f"{prefix}{base}2.pdf"
+    )
+    bucket.put_object(Key=f"{base}2.pdf", Body=b"studio")
+    mocker.patch.object(api, "GDriveStreamReader", return_value=BytesIO(b"edited"))
+
+    api.stream_to_s3(destination)
+
+    assert destination.s3_key == f"{base}3.pdf"
+    expected.update({f"{base}2.pdf": b"studio", f"{base}3.pdf": b"edited"})
     _assert_renamed_file_intact(source, bucket, expected)
 
 

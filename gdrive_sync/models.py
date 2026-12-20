@@ -95,8 +95,14 @@ class DriveFile(TimestampedModel):
             f"{basename}{ext}",
         ]
         s3_key = "/".join([section for section in key_sections if section])
-        drive_file_exists = DriveFile.objects.filter(s3_key=s3_key).exists()
-        if not drive_file_exists:
+
+        def is_reserved(key: str) -> bool:
+            return (
+                DriveFile.objects.filter(s3_key=key).exists()
+                or WebsiteContent.objects.filter(file__in=[key, f"/{key}"]).exists()
+            )
+
+        if not is_reserved(s3_key):
             return s3_key
         drive_file_qset = DriveFile.objects.exclude(s3_key=s3_key)
         return find_available_name(
@@ -105,6 +111,7 @@ class DriveFile(TimestampedModel):
             "s3_key",
             max_length=4096,
             extension=ext,
+            is_reserved=is_reserved,
         )
 
     def get_content_dependencies(self) -> Iterable[WebsiteContent]:
