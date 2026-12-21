@@ -22,6 +22,7 @@ from content_sync.constants import (
     VERSION_DRAFT,
     VERSION_LIVE,
 )
+from content_sync.models import ContentSyncState
 from content_sync.pipelines.definitions.concourse.remove_unpublished_sites import (
     UnpublishedSiteRemovalPipelineDefinition,
 )
@@ -614,7 +615,15 @@ def test_finish_content_delete_keeps_restored_content():
     content = WebsiteContentFactory.create()
     content.delete()
     content.undelete()
+    ContentSyncState.objects.update_or_create(
+        content=content,
+        defaults={"synced_checksum": "abc", "data": {"filepath": "content/a.md"}},
+    )
     with CaptureQueriesContext(connection) as queries:
         assert finish_content_delete(content.pk) is False
     assert WebsiteContent.objects.filter(pk=content.pk).exists()
+    # The next sync has to write the file back.
+    sync_state = ContentSyncState.objects.get(content=content)
+    assert sync_state.synced_checksum is None
+    assert sync_state.data is None
     assert any("FOR UPDATE" in query["sql"] for query in queries.captured_queries)

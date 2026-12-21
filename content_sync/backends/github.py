@@ -158,12 +158,8 @@ class GithubBackend(BaseSyncBackend):
         """
         content = sync_state.content
         commit = self.api.delete_content_file(content)
-        if not finish_content_delete(content.pk):
-            # Restored while its file was being removed. Keep the content,
-            # and forget the sync so the next one writes the file back.
-            sync_state.data = None
-            sync_state.synced_checksum = None
-            sync_state.save(update_fields=["data", "synced_checksum"])
+        # Keeps the content if it was restored while its file was being removed.
+        finish_content_delete(content.pk)
         return commit
 
     def create_content_in_db(self, data: ContentFile) -> WebsiteContent:

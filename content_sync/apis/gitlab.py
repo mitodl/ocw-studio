@@ -497,19 +497,13 @@ class GitlabApiWrapper:
             sync_state = by_id.get(sync_result.sync_id)
             if sync_state is None:
                 continue
-            if sync_result.deleted and finish_content_delete(sync_state.content_id):
-                continue
             if sync_result.deleted:
-                # Restored while this sync was removing its file. Keep the
-                # content, and forget the sync so the next one writes the
-                # file back.
-                sync_state.data = None
-                sync_state.synced_checksum = None
-                to_update.append(sync_state)
-            else:
-                sync_state.data = {GIT_DATA_FILEPATH: sync_result.filepath}
-                sync_state.synced_checksum = sync_result.checksum
-                to_update.append(sync_state)
+                # Keeps the content if it was restored during this sync.
+                finish_content_delete(sync_state.content_id)
+                continue
+            sync_state.data = {GIT_DATA_FILEPATH: sync_result.filepath}
+            sync_state.synced_checksum = sync_result.checksum
+            to_update.append(sync_state)
         if to_update:
             ContentSyncState.objects.bulk_update(to_update, ["data", "synced_checksum"])
         return True

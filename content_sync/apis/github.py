@@ -505,19 +505,13 @@ class GithubApiWrapper:
         # Save last git filepath and checksum to sync state
         for sync_result in synced_results:
             sync_state = ContentSyncState.objects.get(id=sync_result.sync_id)
-            if sync_result.deleted and finish_content_delete(sync_state.content_id):
-                continue
             if sync_result.deleted:
-                # Restored while this sync was removing its file. Keep the
-                # content, and forget the sync so the next one writes the
-                # file back.
-                sync_state.data = None
-                sync_state.synced_checksum = None
-                sync_state.save()
-            else:
-                sync_state.data = {GIT_DATA_FILEPATH: sync_result.filepath}
-                sync_state.synced_checksum = sync_result.checksum
-                sync_state.save()
+                # Keeps the content if it was restored during this sync.
+                finish_content_delete(sync_state.content_id)
+                continue
+            sync_state.data = {GIT_DATA_FILEPATH: sync_result.filepath}
+            sync_state.synced_checksum = sync_result.checksum
+            sync_state.save()
 
         return commit
 
