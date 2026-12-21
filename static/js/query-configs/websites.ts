@@ -283,6 +283,7 @@ export const contentListingKey = (
     listingParams.offset,
     listingParams.resourcetype,
     listingParams.published,
+    listingParams.limit,
   ])
 
 export const collaboratorListingKey = (
@@ -307,11 +308,13 @@ export const websiteContentListingRequest = (
 ): QueryConfig => {
   const { name, type, resourcetype, offset, pageContent, search, published } =
     listingParams
+  const { limit } = listingParams
   const url = siteApiContentListingUrl
     .param({ name })
     .query(
       Object.assign(
         { offset },
+        limit && { limit },
         type && { type },
         pageContent && { page_content: pageContent },
         requestDetailedList && { detailed_list: true },
@@ -517,6 +520,27 @@ export const deleteWebsiteContentMutation = (
     },
   }
 }
+
+/**
+ * Put a site's content of one type in the given order: every text_id of
+ * that type, first to last.
+ */
+export const reorderWebsiteContentMutation = (
+  websiteName: string,
+  contentType: string,
+  textIds: string[],
+): QueryConfig => ({
+  queryKey: "reorderWebsiteContentMutation",
+  url: siteApiContentUrl
+    .param({ name: websiteName })
+    .segment("reorder/")
+    .toString(),
+  options: {
+    method: "POST",
+    ...DEFAULT_POST_OPTIONS,
+  },
+  body: { type: contentType, text_ids: textIds },
+})
 
 export const syncWebsiteContentMutation = (siteName: string): QueryConfig => ({
   url: siteApiContentSyncGDriveUrl.param({ name: siteName }).toString(),

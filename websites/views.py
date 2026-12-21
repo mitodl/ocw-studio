@@ -61,6 +61,12 @@ from websites.constants import (
     RESOURCE_TYPE_VIDEO,
     WebsiteStarterStatus,
 )
+from websites.content_order import (
+    get_order_field,
+    in_author_order,
+    last_position,
+    reorder_content,
+)
 from websites.deletion_utils import (
     delete_related_captions_and_transcript,
     delete_resource,
@@ -765,6 +771,15 @@ class WebsiteContentViewSet(
             queryset = queryset.filter(
                 is_page_content=(_parse_bool(self.request.query_params["page_content"]))
             )
+        if self.action == "list" and len(types) == 1:
+            website = (
+                Website.objects.filter(name=parent_lookup_website)
+                .select_related("starter")
+                .first()
+            )
+            order_field = website and get_order_field(website, types[0])
+            if order_field:
+                return in_author_order(queryset, order_field)
         return queryset.order_by("-updated_on", "-id")
 
     def get_serializer_class(self):
@@ -917,9 +932,32 @@ class WebsiteContentViewSet(
         )
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    @action(detail=False, methods=["post"], url_path="reorder")
+    def reorder(self, request, **kwargs):  # noqa: ARG002
+        """
+        Put this site's content of one type in the order given: a list of
+        every text_id of that type, first to last.
+        """
+        website = get_object_or_404(
+            Website.objects.select_related("starter"),
+            name=self.kwargs.get("parent_lookup_website"),
+        )
+        text_ids = request.data.get("text_ids")
+        if not isinstance(text_ids, list) or not all(
+            isinstance(text_id, str) for text_id in text_ids
+        ):
+            raise ValidationError({"text_ids": "A list of ids is required."})
+        reorder_content(website, request.data.get("type"), text_ids)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     def _copy_shared_into(self, website, content_type, text_id, values):
         """Create this site's copy of shared content, or restore a removed one"""
         shared = get_shared_config(website, content_type)
+        order_field = get_order_field(website, content_type)
+        # A copy goes to the end of the site's list, when the list is ordered.
+        position = (
+            last_position(website, content_type, order_field) if order_field else {}
+        )
         # Locked, so a sync that is finishing the removal of this copy either
         # completes first (and a new copy is made) or waits and keeps it.
         existing = (
@@ -936,9 +974,11 @@ class WebsiteContentViewSet(
             # keeping the values that belong to this site.
             existing.undelete()
             apply_shared_values(existing, values, shared)
+            existing.metadata = {**existing.metadata, **position}
             existing.updated_by = self.request.user
             existing.save()
             return existing
+        values = {**values, "metadata": {**values["metadata"], **position}}
         derived = _get_derived_website_content_data(
             request_data={"type": content_type, "text_id": text_id, **values},
             site_config=SiteConfig(website.starter.config),

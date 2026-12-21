@@ -37,13 +37,24 @@ SHARED_LOCK_NAMESPACE = 14049
 
 
 def get_shared_config(website: Website, content_type: str) -> dict | None:
-    """Return the ``shared`` block of a content type's collection, if it has one"""
+    """
+    Return the ``shared`` block of a content type's collection, if it has one.
+
+    ``local_fields`` is added to it: the metadata fields that belong to each
+    site and are never copied or synced. That is the collection's
+    ``order_field``, if it has one, since a position in a site's list belongs
+    to that site.
+    """
     if website.starter is None:
         return None
     config_item = SiteConfig(website.starter.config).find_item_by_name(content_type)
     if config_item is None:
         return None
-    return config_item.item.get("shared")
+    shared = config_item.item.get("shared")
+    if not shared:
+        return shared
+    order_field = config_item.item.get("order_field")
+    return {**shared, "local_fields": [order_field] if order_field else []}
 
 
 def tokenize(text: str) -> list[str]:

@@ -44,6 +44,7 @@ from websites.constants import (
     PUBLISH_STATUS_NOT_STARTED,
     RESOURCE_TYPE_VIDEO,
 )
+from websites.content_order import get_order_field, last_position, strip_position
 from websites.models import Website, WebsiteContent, WebsiteStarter
 from websites.permissions import is_global_admin, is_site_admin
 from websites.shared_content import (
@@ -763,9 +764,14 @@ class WebsiteContentDetailSerializer(
                 )
                 self._refuse_stale_edit(instance)
             if "metadata" in validated_data:
+                # A position in an ordered list is set by reordering the
+                # list, so one that an edit form sends is not used.
                 validated_data["metadata"] = {
                     **(instance.metadata or {}),
-                    **validated_data["metadata"],
+                    **strip_position(
+                        validated_data["metadata"],
+                        get_order_field(instance.website, instance.type),
+                    ),
                 }
             instance = super().update(instance, {"updated_by": user, **validated_data})
             queue_backend_sync(propagate_shared_content(instance, user))
@@ -955,14 +961,19 @@ class WebsiteContentCreateSerializer(
             )
 
         text_id = added_context_data.get("text_id") or validated_data.get("text_id")
+        website = Website.objects.select_related("starter").get(
+            pk=self.context["website_id"]
+        )
+        content_type = validated_data.get("type")
+        order_field = get_order_field(website, content_type)
         with transaction.atomic():
-            if text_id and shared_text_id_in_use(
-                Website.objects.select_related("starter").get(
-                    pk=self.context["website_id"]
-                ),
-                validated_data.get("type"),
-                text_id,
-            ):
+            if order_field:
+                # New content goes to the end of an ordered list.
+                validated_data["metadata"] = {
+                    **(validated_data.get("metadata") or {}),
+                    **last_position(website, content_type, order_field),
+                }
+            if text_id and shared_text_id_in_use(website, content_type, text_id):
                 # The same text_id on two sites means the same thing, so a
                 # copy has to be made from the existing one, not typed in.
                 raise serializers.ValidationError(

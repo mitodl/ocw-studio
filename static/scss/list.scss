@@ -43,3 +43,15 @@ ul.studio-list {
     }
   }
 }
+
+// The handle a row of an author-ordered list is dragged by.
+ul.studio-list li .drag-handle {
+  cursor: grab;
+  touch-action: none;
+  line-height: 1;
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.3;
+  }
+}

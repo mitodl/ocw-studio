@@ -194,7 +194,6 @@ export interface SharedContentConfig {
   published_only?: boolean
   match_fields?: string[]
   ignore_words?: string[]
-  local_fields?: string[]
 }
 
 export interface SharedContentResult {
@@ -210,6 +209,8 @@ export type RepeatableConfigItem = BaseConfigItem & {
   folder: string
   fields: ConfigField[]
   shared?: SharedContentConfig
+  /** Metadata field holding each item's position, if authors order the list */
+  order_field?: string
 }
 
 export type TopLevelConfigItem = RepeatableConfigItem | SingletonsConfigItem
@@ -341,6 +342,7 @@ export interface ContentListingParams {
   type?: string | string[]
   pageContent?: boolean
   offset: number
+  limit?: number
   search?: string
   resourcetype?: string
   published?: boolean

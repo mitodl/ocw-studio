@@ -9,6 +9,9 @@ import { useSelector, useStore } from "react-redux"
 import { QueryConfig, requestAsync } from "redux-query"
 import useInterval from "@use-it/interval"
 import { isNil } from "ramda"
+import { DragEndEvent } from "@dnd-kit/core"
+import { arrayMove, useSortable } from "@dnd-kit/sortable"
+import { CSS } from "@dnd-kit/utilities"
 
 import DriveSyncStatusIndicator from "./DriveSyncStatusIndicator"
 import PaginationControls from "./PaginationControls"
@@ -22,6 +25,7 @@ import {
   WebsiteContentListingResponse,
   websiteStatusRequest,
   deleteWebsiteContentMutation,
+  reorderWebsiteContentMutation,
 } from "../query-configs/websites"
 import { getWebsiteContentListingCursor } from "../selectors/websites"
 
@@ -30,7 +34,8 @@ import {
   RepeatableConfigItem,
   WebsiteContentListItem,
 } from "../types/websites"
-import { StudioList, StudioListItem } from "./StudioList"
+import { ListItemProps, StudioList, StudioListItem } from "./StudioList"
+import SortWrapper from "./SortWrapper"
 import { useURLParamFilter, usePagination } from "../hooks/search"
 import { singular } from "pluralize"
 import SiteContentEditorDrawer from "./SiteContentEditorDrawer"
@@ -45,6 +50,44 @@ import {
 
 const REFERENCED_CONTENT_ERROR =
   "This is currently being used elsewhere and cannot be deleted."
+
+// The most the listing API returns at once. A list that authors order is
+// loaded whole, so that all of it can be rearranged.
+const ORDERED_LISTING_LIMIT = 100
+
+/**
+ * A row of a list that authors put in order: a list item with a handle to
+ * drag it by (or to move it with the keyboard).
+ */
+function SortableListItem(
+  props: ListItemProps & { id: string; disabled: boolean },
+): JSX.Element {
+  const { id, disabled, ...itemProps } = props
+  const { attributes, listeners, setNodeRef, transform, transition } =
+    useSortable({ id, disabled })
+  return (
+    <StudioListItem
+      {...itemProps}
+      itemRef={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition: transition ?? undefined,
+      }}
+      leading={
+        <button
+          type="button"
+          className="transparent-button drag-handle mr-2"
+          aria-label={`Move ${itemProps.title}`}
+          disabled={disabled}
+          {...attributes}
+          {...listeners}
+        >
+          <i className="material-icons">drag_indicator</i>
+        </button>
+      }
+    />
+  )
+}
 
 export default function RepeatableContentListing(props: {
   configItem: RepeatableConfigItem
@@ -72,6 +115,9 @@ export default function RepeatableContentListing(props: {
         name: website.name,
         type: configItem.name,
         offset,
+      }
+      if (configItem.order_field) {
+        params.limit = ORDERED_LISTING_LIMIT
       }
       if (searchString) {
         params.search = searchString
@@ -129,6 +175,48 @@ export default function RepeatableContentListing(props: {
   )
 
   const labelSingular = configItem.label_singular ?? singular(configItem.label)
+
+  // The order shown while a new one is being saved, as text_ids.
+  const [pendingOrder, setPendingOrder] = useState<string[] | null>(null)
+  const [orderError, setOrderError] = useState<string | null>(null)
+  const [, reorderContent] = useMutation((textIds: string[]): QueryConfig =>
+    reorderWebsiteContentMutation(website.name, configItem.name, textIds),
+  )
+
+  const results: WebsiteContentListItem[] = listing.results
+  const items = pendingOrder
+    ? pendingOrder.flatMap((textId) =>
+        results.filter((item) => item.text_id === textId),
+      )
+    : results
+  // Only a whole, unfiltered list can be put in order.
+  const canReorder =
+    Boolean(configItem.order_field) &&
+    !listingParams.search &&
+    results.length > 1 &&
+    (listing.count ?? 0) <= results.length
+
+  const onDragEnd = async (event: DragEndEvent) => {
+    const { active, over } = event
+    if (!over || active.id === over.id || pendingOrder) {
+      return
+    }
+    const textIds = results.map((item) => item.text_id)
+    const newOrder = arrayMove(
+      textIds,
+      textIds.indexOf(active.id),
+      textIds.indexOf(over.id),
+    )
+    setPendingOrder(newOrder)
+    setOrderError(null)
+    const response = await reorderContent(newOrder)
+    if (!response || response.status >= 400) {
+      setOrderError("The new order could not be saved.")
+    }
+    fetchWebsiteContentListing && (await fetchWebsiteContentListing())
+    setPendingOrder(null)
+    await store.dispatch(requestAsync(websiteStatusRequest(website.name)))
+  }
 
   const onSubmitContentSync = async (
     event: ReactMouseEvent<HTMLLIElement | HTMLButtonElement, MouseEvent>,
@@ -208,6 +296,36 @@ export default function RepeatableContentListing(props: {
     </>
   )
 
+  const list = (
+    <StudioList>
+      {items.map((item: WebsiteContentListItem) => {
+        const showDelete = isDeletable && item.is_deletable_by_resourcetype
+        const itemProps: ListItemProps = {
+          to: siteContentDetailUrl
+            .param({
+              name: website.name,
+              contentType: configItem.name,
+              uuid: item.text_id,
+            })
+            .toString(),
+          title: item.title ?? "",
+          subtitle: `Updated ${formatUpdatedOn(item)}`,
+          menuOptions: showDelete ? [["Delete", startDelete(item)]] : undefined,
+        }
+        return configItem.order_field ? (
+          <SortableListItem
+            key={item.text_id}
+            id={item.text_id}
+            disabled={!canReorder || pendingOrder !== null}
+            {...itemProps}
+          />
+        ) : (
+          <StudioListItem key={item.text_id} {...itemProps} />
+        )
+      })}
+    </StudioList>
+  )
+
   return (
     <>
       <div className="d-flex flex-direction-row align-items-center justify-content-between py-3">
@@ -256,28 +374,25 @@ export default function RepeatableContentListing(props: {
           ) : null}
         </div>
       </div>
-      <StudioList>
-        {listing.results.map((item: WebsiteContentListItem) => {
-          const showDelete = isDeletable && item.is_deletable_by_resourcetype
-          return (
-            <StudioListItem
-              key={item.text_id}
-              to={siteContentDetailUrl
-                .param({
-                  name: website.name,
-                  contentType: configItem.name,
-                  uuid: item.text_id,
-                })
-                .toString()}
-              title={item.title ?? ""}
-              subtitle={`Updated ${formatUpdatedOn(item)}`}
-              menuOptions={
-                showDelete ? [["Delete", startDelete(item)]] : undefined
-              }
-            />
-          )
-        })}
-      </StudioList>
+      {configItem.order_field ? (
+        <div className="text-muted" role="status">
+          {orderError ??
+            (canReorder
+              ? "Drag a row by its handle to change the order."
+              : null)}
+        </div>
+      ) : null}
+      {configItem.order_field ? (
+        <SortWrapper
+          handleDragEnd={onDragEnd}
+          items={items}
+          generateItemUUID={(item: WebsiteContentListItem) => item.text_id}
+        >
+          {list}
+        </SortWrapper>
+      ) : (
+        list
+      )}
       <PaginationControls previous={pages.previous} next={pages.next} />
       <Route
         path={[

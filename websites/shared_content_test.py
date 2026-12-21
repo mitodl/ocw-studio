@@ -38,12 +38,12 @@ def _config(starters):
                 "label": "People",
                 "name": PERSON_TYPE,
                 "slug": "text_id",
+                "order_field": "order",
                 "shared": {
                     "starters": starters,
                     "published_only": True,
                     "match_fields": ["first_name", "last_name"],
                     "ignore_words": ["Dr.", "prof"],
-                    "local_fields": ["order"],
                 },
                 "fields": [
                     {"label": "Title", "name": "title", "widget": "string"},
@@ -240,7 +240,8 @@ def test_shared_search_and_copy_endpoints(sites, drf_client, global_admin_user, 
     copy = WebsiteContent.objects.get(website=sites[0], text_id=PERSON_ID)
     assert copy.title == "Prof. Ada B. Lovelace"
     assert copy.metadata["last_name"] == "Lovelace"
-    assert "order" not in copy.metadata
+    # Placed last in this site's list, not where the other site has it.
+    assert copy.metadata["order"] == "1"
     assert copy.dirpath == "content/people"
     assert copy.filename == PERSON_ID
 
@@ -255,7 +256,7 @@ def test_shared_search_and_copy_endpoints(sites, drf_client, global_admin_user, 
 def test_copy_restores_a_copy_removed_earlier(
     sites, drf_client, global_admin_user, mocker
 ):
-    """Copying something the site once had brings it back with its local fields"""
+    """Copying something the site once had brings it back, at the end of the list"""
     mocker.patch("websites.views.update_website_backend")
     _person(sites[1], title="Dr. Ada Lovelace", order="5")
     removed = _person(sites[0], order="2")
@@ -273,7 +274,7 @@ def test_copy_restores_a_copy_removed_earlier(
     restored = WebsiteContent.objects.get(website=sites[0], text_id=PERSON_ID)
     assert restored.pk == removed.pk
     assert restored.title == "Dr. Ada Lovelace"
-    assert restored.metadata["order"] == "2"
+    assert restored.metadata["order"] == "1"
 
 
 def test_copy_unknown_content_is_rejected(sites, drf_client, global_admin_user):
