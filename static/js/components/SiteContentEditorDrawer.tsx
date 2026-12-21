@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react"
+import { flushSync } from "react-dom"
 import { useHistory, useParams } from "react-router-dom"
 
 import { useWebsite } from "../context/Website"
@@ -13,7 +14,7 @@ import { singular } from "pluralize"
 import { createModalState } from "../types/modal_state"
 import SiteContentEditor from "./SiteContentEditor"
 import SharedContentSearch from "./SharedContentSearch"
-import { siteContentDetailUrl, siteContentListingUrl } from "../lib/urls"
+import { siteContentListingUrl } from "../lib/urls"
 
 interface Props {
   configItem: RepeatableConfigItem
@@ -75,23 +76,14 @@ export default function SiteContentEditorDrawer(
   const [sharedSelected, setSharedSelected] = useState(false)
 
   // After copying shared content from another site, refresh the listing and
-  // open the copy for editing so any site-specific fields can be filled in.
-  const onSharedContentCopied = useCallback(
-    (content: { text_id: string }) => {
-      fetchWebsiteContentListing && fetchWebsiteContentListing()
-      history.push({
-        ...history.location,
-        pathname: siteContentDetailUrl
-          .param({
-            name: website.name,
-            contentType: configItem.name,
-            uuid: content.text_id,
-          })
-          .toString(),
-      })
-    },
-    [fetchWebsiteContentListing, history, website.name, configItem.name],
-  )
+  // go back to it, as saving the form does.
+  const onSharedContentCopied = useCallback(() => {
+    fetchWebsiteContentListing && fetchWebsiteContentListing()
+    // Anything typed into the form before an existing item was chosen is
+    // not being saved, so leaving it should not ask about unsaved changes.
+    flushSync(() => setDirty(false))
+    closeDrawer()
+  }, [fetchWebsiteContentListing, closeDrawer])
 
   const modalTitle = `${
     drawerState.editing() ? "Edit" : "Add"

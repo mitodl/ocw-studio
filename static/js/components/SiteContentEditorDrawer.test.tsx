@@ -314,12 +314,23 @@ describe("SiteContentEditorDrawer", () => {
       expect(fieldset).toBeEnabled()
     })
 
-    it("refreshes the listing and opens the copy for editing", async () => {
+    it("refreshes the listing and goes back to it after a copy", async () => {
       const { history } = await renderComponent()
       act(() => capturedSearchProps!.onCopied({ text_id: "copied-id" }))
       expect(fetchWebsiteContentListing).toHaveBeenCalled()
       expect(history.location.pathname).toBe(
-        `/sites/${website.name}/type/${configItem.name}/edit/copied-id/`,
+        `/sites/${website.name}/type/${configItem.name}/`,
+      )
+    })
+
+    it("does not ask about unsaved changes when a copy is made", async () => {
+      const { history } = await renderComponent()
+      window.mockConfirm.mockReturnValue(false)
+      act(() => capturedEditorProps!.setDirty(true))
+      act(() => capturedSearchProps!.onCopied({ text_id: "copied-id" }))
+      expect(window.mockConfirm).not.toHaveBeenCalled()
+      expect(history.location.pathname).toBe(
+        `/sites/${website.name}/type/${configItem.name}/`,
       )
     })
   })
