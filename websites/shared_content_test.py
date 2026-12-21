@@ -15,6 +15,7 @@ from websites.factories import (
 from websites.models import Website, WebsiteContent
 from websites.shared_content import (
     lock_shared_copies,
+    lock_shared_key,
     propagate_shared_content,
     queue_backend_sync,
     search_shared_content,
@@ -617,6 +618,143 @@ def test_lock_takes_copies_then_sites(sites):
     assert "FOR NO KEY UPDATE" in locking[1]
     assert "ORDER BY" in locking[0]
     assert "ORDER BY" in locking[1]
+    # The lock on the thing itself comes before any row is read, so a copy
+    # being added at the same moment is finished and seen.
+    assert "pg_advisory_xact_lock" in queries.captured_queries[0]["sql"]
+
+
+def test_lock_key_is_stable_and_fits_a_postgres_integer(mocker):
+    """The same thing always gives the same key, and different things differ"""
+    cursor = mocker.patch(
+        "websites.shared_content.connection"
+    ).cursor.return_value.__enter__.return_value
+    lock_shared_key(PERSON_TYPE, PERSON_ID)
+    lock_shared_key(PERSON_TYPE, PERSON_ID)
+    lock_shared_key(PERSON_TYPE, "22222222-2222-2222-2222-222222222222")
+    keys = [call.args[1][1] for call in cursor.execute.call_args_list]
+    assert keys[0] == keys[1]
+    assert keys[0] != keys[2]
+    assert all(-(2**31) <= key < 2**31 for key in keys)
+
+
+def test_create_takes_the_lock_before_checking_the_text_id(
+    sites, drf_client, global_admin_user, mocker
+):
+    """Two sites cannot both pass the check for the same id at once"""
+    mocker.patch("websites.serializers.update_website_backend")
+    drf_client.force_login(global_admin_user)
+    with CaptureQueriesContext(connection) as queries:
+        resp = drf_client.post(
+            reverse(
+                "websites_content_api-list",
+                kwargs={"parent_lookup_website": sites[0].name},
+            ),
+            {"type": PERSON_TYPE, "title": "Someone", "text_id": PERSON_ID},
+            format="json",
+        )
+    assert resp.status_code == 201
+    statements = [query["sql"] for query in queries.captured_queries]
+    lock = next(i for i, sql in enumerate(statements) if "pg_advisory_xact_lock" in sql)
+    insert = next(
+        i
+        for i, sql in enumerate(statements)
+        if sql.startswith('INSERT INTO "websites_websitecontent"')
+    )
+    assert lock < insert
+
+
+def _edit(drf_client, website, data):
+    return drf_client.patch(
+        reverse(
+            "websites_content_api-detail",
+            kwargs={"parent_lookup_website": website.name, "text_id": PERSON_ID},
+        ),
+        data=data,
+        format="json",
+    )
+
+
+def test_edit_from_a_stale_form_is_refused(
+    sites, drf_client, global_admin_user, mocker
+):
+    """A form opened before another site's edit cannot put old values back"""
+    mocker.patch("websites.shared_content.update_website_backend")
+    mocker.patch("websites.serializers.update_website_backend")
+    _person(sites[0])
+    _person(sites[1])
+    drf_client.force_login(global_admin_user)
+    loaded = drf_client.get(
+        reverse(
+            "websites_content_api-detail",
+            kwargs={"parent_lookup_website": sites[0].name, "text_id": PERSON_ID},
+        )
+    ).data["updated_on"]
+
+    # Someone corrects the name from the other site.
+    assert _edit(drf_client, sites[1], {"title": "Ada Lovelace"}).status_code == 200
+
+    resp = _edit(
+        drf_client, sites[0], {"title": "Prof. Ada B. Lovelace", "updated_on": loaded}
+    )
+    assert resp.status_code == 400
+    assert "Reload" in str(resp.data)
+    for site in sites[:2]:
+        assert (
+            WebsiteContent.objects.get(website=site, text_id=PERSON_ID).title
+            == "Ada Lovelace"
+        )
+
+
+def test_edit_from_a_current_form_is_saved(
+    sites, drf_client, global_admin_user, mocker
+):
+    """Saving twice in a row works, using the version each save returns"""
+    mocker.patch("websites.shared_content.update_website_backend")
+    mocker.patch("websites.serializers.update_website_backend")
+    _person(sites[0])
+    drf_client.force_login(global_admin_user)
+    first = _edit(drf_client, sites[0], {"title": "One"})
+    second = _edit(
+        drf_client, sites[0], {"title": "Two", "updated_on": first.data["updated_on"]}
+    )
+    assert second.status_code == 200
+    third = _edit(
+        drf_client,
+        sites[0],
+        {"title": "Three", "updated_on": second.data["updated_on"]},
+    )
+    assert third.status_code == 200
+    assert WebsiteContent.objects.get(website=sites[0]).title == "Three"
+
+
+def test_copy_related_content_leaves_an_id_used_by_other_content(sites):
+    """An id the site already uses for another type is reported, not reused"""
+    source = WebsiteFactory.create(name="people-source", published=True)
+    _person(source)
+    other = WebsiteContentFactory.create(
+        website=sites[0], type="page", text_id=PERSON_ID, title="A page"
+    )
+    WebsiteContentFactory.create(
+        website=sites[0],
+        type="sitemetadata",
+        metadata={"people": {"content": [PERSON_ID], "website": source.name}},
+    )
+    call_command(
+        "copy_related_content_into_sites",
+        "--field",
+        "people",
+        "--type",
+        PERSON_TYPE,
+        "--source",
+        source.name,
+        "--filter",
+        sites[0].name,
+    )
+    other.refresh_from_db()
+    assert (other.type, other.title) == ("page", "A page")
+    assert not WebsiteContent.objects.filter(
+        website=sites[0], type=PERSON_TYPE
+    ).exists()
 
 
 def test_queueing_a_sync_carries_on_after_a_failure(

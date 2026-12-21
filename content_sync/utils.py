@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
 from django.db.models import Q
+from safedelete.models import HARD_DELETE
 
 from content_sync.constants import (
     DEV_DRAFT_URL,
@@ -455,3 +457,23 @@ def get_extra_course_themes(website: Website) -> list[str]:
     if website.starter and website.starter.slug == settings.OCW_DEFAULT_COURSE_THEME:
         return settings.OCW_EXTRA_COURSE_THEMES
     return []
+
+
+def finish_content_delete(content_id) -> bool:
+    """
+    Remove content for good once a sync has removed its file from git.
+
+    The row is locked and read again first, because the content can be
+    restored while the sync runs. Returns False if it was restored, in which
+    case it is kept and the caller should have the next sync write it back.
+    """
+    with transaction.atomic():
+        content = (
+            WebsiteContent.all_objects.select_for_update().filter(pk=content_id).first()
+        )
+        if content is None:
+            return True
+        if content.deleted is None:
+            return False
+        content.delete(force_policy=HARD_DELETE)
+        return True

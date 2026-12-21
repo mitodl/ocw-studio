@@ -424,6 +424,8 @@ export type EditWebsiteContentPayload = {
   body?: string
   metadata?: any
   file?: File
+  /** The updated_on the form was loaded with */
+  updated_on?: string
 }
 
 export const editWebsiteContentMutation = (

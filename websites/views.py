@@ -919,9 +919,13 @@ class WebsiteContentViewSet(
     def _copy_shared_into(self, website, content_type, text_id, values):
         """Create this site's copy of shared content, or restore a removed one"""
         shared = get_shared_config(website, content_type)
-        existing = WebsiteContent.all_objects.filter(
-            website=website, text_id=text_id
-        ).first()
+        # Locked, so a sync that is finishing the removal of this copy either
+        # completes first (and a new copy is made) or waits and keeps it.
+        existing = (
+            WebsiteContent.all_objects.select_for_update()
+            .filter(website=website, text_id=text_id)
+            .first()
+        )
         if existing is not None and (
             existing.deleted is None or existing.type != content_type
         ):

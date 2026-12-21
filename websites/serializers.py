@@ -758,7 +758,10 @@ class WebsiteContentDetailSerializer(
         with transaction.atomic():
             if lock_shared_copies(instance):
                 # Pick up an edit made on another site while this one waited.
-                instance.refresh_from_db(fields=["title", "markdown", "metadata"])
+                instance.refresh_from_db(
+                    fields=["title", "markdown", "metadata", "updated_on"]
+                )
+                self._refuse_stale_edit(instance)
             if "metadata" in validated_data:
                 validated_data["metadata"] = {
                     **(instance.metadata or {}),
@@ -771,6 +774,25 @@ class WebsiteContentDetailSerializer(
         if instance.type == CONTENT_TYPE_METADATA:
             sync_website_title(instance)
         return instance
+
+    def _refuse_stale_edit(self, instance):
+        """
+        Refuse an edit made from a form that was opened before the last change.
+
+        The form sends every field, so saving an old one would put old values
+        back on every site. A request that does not say when it was loaded is
+        not checked.
+        """
+        loaded = (getattr(self, "initial_data", None) or {}).get("updated_on")
+        if not loaded:
+            return
+        loaded_on = serializers.DateTimeField().to_internal_value(loaded)
+        if loaded_on != instance.updated_on:
+            message = (
+                "This was changed after you opened it, here or on another site. "
+                "Reload the page and make your change again."
+            )
+            raise serializers.ValidationError([message])
 
     def get_url_path(self, instance):
         """Get the parent website url path"""
@@ -920,19 +942,6 @@ class WebsiteContentCreateSerializer(
             for field in ["is_page_content", "filename", "dirpath", "text_id"]
             if field in self.context
         }
-        text_id = added_context_data.get("text_id") or validated_data.get("text_id")
-        if text_id and shared_text_id_in_use(
-            Website.objects.select_related("starter").get(
-                pk=self.context["website_id"]
-            ),
-            validated_data.get("type"),
-            text_id,
-        ):
-            # The same text_id on two sites means the same thing, so a copy
-            # has to be made from the existing one, not typed in.
-            raise serializers.ValidationError(
-                {"text_id": "Another site already has content with this id."}
-            )
         if validated_data.get("type") == CONTENT_TYPE_RESOURCE:
             update_youtube_thumbnail(
                 self.context["website_id"], validated_data.get("metadata")
@@ -945,15 +954,29 @@ class WebsiteContentCreateSerializer(
                 validated_data["file"]
             )
 
-        instance = super().create(
-            {
-                "website_id": self.context["website_id"],
-                "owner": user,
-                "updated_by": user,
-                **validated_data,
-                **added_context_data,
-            }
-        )
+        text_id = added_context_data.get("text_id") or validated_data.get("text_id")
+        with transaction.atomic():
+            if text_id and shared_text_id_in_use(
+                Website.objects.select_related("starter").get(
+                    pk=self.context["website_id"]
+                ),
+                validated_data.get("type"),
+                text_id,
+            ):
+                # The same text_id on two sites means the same thing, so a
+                # copy has to be made from the existing one, not typed in.
+                raise serializers.ValidationError(
+                    {"text_id": "Another site already has content with this id."}
+                )
+            instance = super().create(
+                {
+                    "website_id": self.context["website_id"],
+                    "owner": user,
+                    "updated_by": user,
+                    **validated_data,
+                    **added_context_data,
+                }
+            )
         update_website_backend(instance.website)
         if instance.type == CONTENT_TYPE_METADATA:
             sync_website_title(instance)

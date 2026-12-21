@@ -11,9 +11,10 @@ Nothing here is specific to any one content type; the config decides.
 
 import logging
 import re
+import zlib
 from collections import defaultdict
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Func, Q, TextField, Value
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Lower
@@ -30,6 +31,9 @@ MAX_QUERY_TOKENS = 6
 MAX_ROWS_SCANNED = 5000
 MAX_SITES_LISTED = 5
 MIN_TOKEN_LENGTH = 2
+# First key of the advisory locks taken here; the second is a hash of what is
+# being locked.
+SHARED_LOCK_NAMESPACE = 14049
 
 
 def get_shared_config(website: Website, content_type: str) -> dict | None:
@@ -259,11 +263,33 @@ def find_shared_source(
     return queryset.order_by("-updated_on").first()
 
 
+def lock_shared_key(content_type: str, text_id: str):
+    """
+    Make this transaction the only one working on a shared thing.
+
+    Row locks only cover the copies that exist when they are taken, so a copy
+    added at the same moment would be missed. Everything that adds, copies or
+    edits shared content takes this first, and so sees every copy that there
+    is. Released when the transaction ends.
+    """
+    key = zlib.crc32(f"{content_type}:{text_id}".encode()) - 2**31
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(%s, %s)", [SHARED_LOCK_NAMESPACE, key]
+        )
+
+
 def shared_text_id_in_use(website: Website, content_type: str, text_id: str) -> bool:
-    """Whether another site already holds shared content with this text_id"""
+    """
+    Whether another site already holds shared content with this text_id.
+
+    Call inside the transaction that creates the content, so that two sites
+    cannot both pass this at the same moment.
+    """
     shared = get_shared_config(website, content_type)
     if not shared or not text_id:
         return False
+    lock_shared_key(content_type, text_id)
     return (
         _copies_queryset(shared, content_type)
         .filter(text_id=text_id)
@@ -293,6 +319,7 @@ def lock_shared_text_id(shared: dict, content_type: str, text_id: str, *, also=N
     ``also`` is a copy to lock with them whatever its site's starter. Returns
     the ids of the sites that hold a locked copy.
     """
+    lock_shared_key(content_type, text_id)
     copies = Q(
         type=content_type,
         text_id=text_id,

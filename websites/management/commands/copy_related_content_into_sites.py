@@ -12,6 +12,8 @@ filling in a missing order value and restoring a copy that was removed. A new
 copy is owned by the site's owner. The site metadata is not changed.
 """  # noqa: INP001
 
+from django.db import transaction
+
 from main.management.commands.filter import WebsiteFilterCommand
 from websites.constants import CONTENT_TYPE_METADATA
 from websites.models import Website, WebsiteContent
@@ -68,7 +70,7 @@ class Command(WebsiteFilterCommand):
                 "starter"
             )
         )
-        created = updated = missing = skipped_sites = 0
+        created = updated = missing = conflicts = skipped_sites = 0
         changed_sites = []
         for website in websites.iterator():
             site_config = (
@@ -90,61 +92,67 @@ class Command(WebsiteFilterCommand):
             if not text_ids:
                 continue
             text_ids = list(dict.fromkeys(text_ids))  # a repeated reference
-            existing = {
-                content.text_id: content
-                for content in WebsiteContent.all_objects.filter(
+            # One transaction per site, with its rows locked, so a sync that
+            # is finishing the removal of a copy cannot delete it while it is
+            # being restored here.
+            with transaction.atomic():
+                site_rows = WebsiteContent.all_objects.select_for_update().filter(
                     website=website, text_id__in=text_ids
                 )
-            }
-            site_changed = False
-            for position, text_id in enumerate(text_ids, start=1):
-                source = sources.get(text_id)
-                if source is None:
-                    missing += 1
-                    continue
-                order = {order_field: str(position)} if order_field else {}
-                current = existing.get(text_id)
-                if current is not None:
-                    metadata = current.metadata or {}
-                    fill_order = bool(order_field and not metadata.get(order_field))
-                    # Still referenced, so a copy removed earlier comes back.
-                    restore = current.deleted is not None
-                    if fill_order or restore:
-                        updated += 1
-                        site_changed = True
-                        if not dry_run:
-                            if restore:
-                                current.undelete()
-                            if fill_order:
-                                current.metadata = {**metadata, **order}
-                            current.save()
-                    continue
-                created += 1
-                site_changed = True
-                if dry_run:
-                    continue
-                metadata = {**(source.metadata or {}), **order}
-                derived = _get_derived_website_content_data(
-                    request_data={
-                        "type": content_type,
-                        "text_id": text_id,
-                        "title": source.title,
-                        "metadata": metadata,
-                    },
-                    site_config=site_config,
-                    website_pk=website.pk,
-                )
-                WebsiteContent.objects.create(
-                    website=website,
-                    type=content_type,
-                    text_id=text_id,
-                    title=source.title,
-                    markdown=source.markdown,
-                    metadata=metadata,
-                    owner=website.owner,
-                    updated_by=source.updated_by,
-                    **derived,
-                )
+                existing = {content.text_id: content for content in site_rows}
+                site_changed = False
+                for position, text_id in enumerate(text_ids, start=1):
+                    source = sources.get(text_id)
+                    if source is None:
+                        missing += 1
+                        continue
+                    order = {order_field: str(position)} if order_field else {}
+                    current = existing.get(text_id)
+                    if current is not None and current.type != content_type:
+                        # The id is taken by something else on this site.
+                        conflicts += 1
+                        continue
+                    if current is not None:
+                        metadata = current.metadata or {}
+                        fill_order = bool(order_field and not metadata.get(order_field))
+                        # Still referenced, so a copy removed earlier comes back.
+                        restore = current.deleted is not None
+                        if fill_order or restore:
+                            updated += 1
+                            site_changed = True
+                            if not dry_run:
+                                if restore:
+                                    current.undelete()
+                                if fill_order:
+                                    current.metadata = {**metadata, **order}
+                                current.save()
+                        continue
+                    created += 1
+                    site_changed = True
+                    if dry_run:
+                        continue
+                    metadata = {**(source.metadata or {}), **order}
+                    derived = _get_derived_website_content_data(
+                        request_data={
+                            "type": content_type,
+                            "text_id": text_id,
+                            "title": source.title,
+                            "metadata": metadata,
+                        },
+                        site_config=site_config,
+                        website_pk=website.pk,
+                    )
+                    WebsiteContent.objects.create(
+                        website=website,
+                        type=content_type,
+                        text_id=text_id,
+                        title=source.title,
+                        markdown=source.markdown,
+                        metadata=metadata,
+                        owner=website.owner,
+                        updated_by=source.updated_by,
+                        **derived,
+                    )
             if site_changed:
                 changed_sites.append(website)
 
@@ -158,6 +166,7 @@ class Command(WebsiteFilterCommand):
             f"{'would update' if dry_run else 'updated'} {updated} "
             f"(order filled in, or a removed copy restored), "
             f"{missing} references not found on the source, "
+            f"{conflicts} skipped because the site uses that id for other content, "
             f"{len(changed_sites)} sites changed, "
             f"{skipped_sites} sites skipped (no '{content_type}' collection)."
         )

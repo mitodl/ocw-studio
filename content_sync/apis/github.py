@@ -25,14 +25,17 @@ from github import (
     InputGitTreeElement,
 )
 from github.InputGitAuthor import InputGitAuthor
-from safedelete.models import HARD_DELETE
 from yamale import YamaleError
 
 from content_sync.constants import GIT_DATA_FILEPATH
 from content_sync.decorators import retry_on_failure
 from content_sync.models import ContentSyncState
 from content_sync.serializers import serialize_content_to_file
-from content_sync.utils import get_destination_filepath, get_hugo_tag_regex
+from content_sync.utils import (
+    finish_content_delete,
+    get_destination_filepath,
+    get_hugo_tag_regex,
+)
 from main import features
 from users.models import User
 from websites.api import get_valid_new_slug
@@ -502,9 +505,9 @@ class GithubApiWrapper:
         # Save last git filepath and checksum to sync state
         for sync_result in synced_results:
             sync_state = ContentSyncState.objects.get(id=sync_result.sync_id)
-            if sync_result.deleted and sync_state.content.deleted is not None:
-                sync_state.content.delete(force_policy=HARD_DELETE)
-            elif sync_result.deleted:
+            if sync_result.deleted and finish_content_delete(sync_state.content_id):
+                continue
+            if sync_result.deleted:
                 # Restored while this sync was removing its file. Keep the
                 # content, and forget the sync so the next one writes the
                 # file back.
