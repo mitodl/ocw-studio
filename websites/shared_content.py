@@ -312,6 +312,26 @@ def shared_values(source: WebsiteContent, shared: dict) -> dict:
     }
 
 
+def apply_shared_values(copy: WebsiteContent, values: dict, shared: dict):
+    """
+    Set a copy's shared values, keeping the fields that belong to its site.
+
+    ``values`` is what ``shared_values`` returned for another copy. The copy
+    is not saved.
+    """
+    local_fields = set(shared.get("local_fields") or [])
+    copy.title = values["title"]
+    copy.markdown = values["markdown"]
+    copy.metadata = {
+        **values["metadata"],
+        **{
+            key: value
+            for key, value in (copy.metadata or {}).items()
+            if key in local_fields
+        },
+    }
+
+
 def lock_shared_text_id(shared: dict, content_type: str, text_id: str, *, also=None):
     """
     Lock every copy of a shared thing, in primary key order.

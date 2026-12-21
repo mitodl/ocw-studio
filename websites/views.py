@@ -92,6 +92,7 @@ from websites.serializers import (
     WebsiteWriteSerializer,
 )
 from websites.shared_content import (
+    apply_shared_values,
     find_shared_source,
     get_shared_config,
     lock_shared_text_id,
@@ -934,18 +935,7 @@ class WebsiteContentViewSet(
             # Removed from this site earlier (a soft delete): bring it back,
             # keeping the values that belong to this site.
             existing.undelete()
-            local_fields = set(shared.get("local_fields") or [])
-            metadata = {
-                **values["metadata"],
-                **{
-                    key: value
-                    for key, value in (existing.metadata or {}).items()
-                    if key in local_fields
-                },
-            }
-            existing.title = values["title"]
-            existing.markdown = values["markdown"]
-            existing.metadata = metadata
+            apply_shared_values(existing, values, shared)
             existing.updated_by = self.request.user
             existing.save()
             return existing

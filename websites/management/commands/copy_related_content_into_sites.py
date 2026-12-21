@@ -17,13 +17,24 @@ from django.db import transaction
 from main.management.commands.filter import WebsiteFilterCommand
 from websites.constants import CONTENT_TYPE_METADATA
 from websites.models import Website, WebsiteContent
-from websites.shared_content import get_shared_config, lock_shared_key, shared_values
+from websites.shared_content import (
+    apply_shared_values,
+    get_shared_config,
+    lock_shared_key,
+    shared_values,
+)
 from websites.site_config_api import SiteConfig
 from websites.views import _get_derived_website_content_data
 
 
 def _newest_copy(website, shared, content_type, text_id):
-    """Return the most recently updated copy on another site, if any"""
+    """
+    Return the most recently updated copy on another site, if any.
+
+    Unpublished sites are included on purpose, unlike the search in the CMS:
+    an edit is written to every copy whatever its site's state, so the newest
+    copy anywhere has the current values.
+    """
     if not shared:
         return None
     return (
@@ -36,29 +47,6 @@ def _newest_copy(website, shared, content_type, text_id):
         .order_by("-updated_on")
         .first()
     )
-
-
-def _refresh_from(current, newest, shared) -> dict:
-    """
-    Give a restored copy the values another site has now.
-
-    Other sites may have edited it while it was removed here. Returns the
-    metadata to save: the current shared values, plus what belongs to this
-    site.
-    """
-    local_fields = set(shared.get("local_fields") or [])
-    values = shared_values(newest, shared)
-    current.title = values["title"]
-    current.markdown = values["markdown"]
-    current.updated_by = newest.updated_by
-    return {
-        **values["metadata"],
-        **{
-            key: value
-            for key, value in (current.metadata or {}).items()
-            if key in local_fields
-        },
-    }
 
 
 def _update_existing(current, newest, shared, order, dry_run) -> str:
@@ -74,10 +62,11 @@ def _update_existing(current, newest, shared, order, dry_run) -> str:
     if restore:
         current.undelete()
     if restore and newest is not None:
-        metadata = _refresh_from(current, newest, shared)
+        # Other sites may have edited it while it was removed here.
+        apply_shared_values(current, shared_values(newest, shared), shared)
+        current.updated_by = newest.updated_by
     if fill_order:
-        metadata = {**metadata, **order}
-    current.metadata = metadata
+        current.metadata = {**(current.metadata or {}), **order}
     current.save()
     return "updated"
 
