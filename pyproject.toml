@@ -53,7 +53,7 @@ dependencies = [
     "ol-concourse>=0.20,<0.21",
     "ol-concoursepy==0.0.41",
     "psycopg2>=2.9.6,<3",
-    "pygithub==2.10.0",
+    "pygithub==2.11.0",
     "pypdf>=7.1.1,<8",
     "python-gitlab>=9,<10",
     "python-magic>=0.4.27,<0.5",
