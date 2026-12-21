@@ -22,6 +22,66 @@ from websites.site_config_api import SiteConfig
 from websites.views import _get_derived_website_content_data
 
 
+def _newest_copy(website, shared, content_type, text_id):
+    """Return the most recently updated copy on another site, if any"""
+    if not shared:
+        return None
+    return (
+        WebsiteContent.objects.filter(
+            type=content_type,
+            text_id=text_id,
+            website__starter__slug__in=shared.get("starters") or [],
+        )
+        .exclude(website=website)
+        .order_by("-updated_on")
+        .first()
+    )
+
+
+def _refresh_from(current, newest, shared) -> dict:
+    """
+    Give a restored copy the values another site has now.
+
+    Other sites may have edited it while it was removed here. Returns the
+    metadata to save: the current shared values, plus what belongs to this
+    site.
+    """
+    local_fields = set(shared.get("local_fields") or [])
+    values = shared_values(newest, shared)
+    current.title = values["title"]
+    current.markdown = values["markdown"]
+    current.updated_by = newest.updated_by
+    return {
+        **values["metadata"],
+        **{
+            key: value
+            for key, value in (current.metadata or {}).items()
+            if key in local_fields
+        },
+    }
+
+
+def _update_existing(current, newest, shared, order, dry_run) -> str:
+    """Fill in a missing order on a site's own copy, and restore a removed one"""
+    metadata = current.metadata or {}
+    fill_order = any(not metadata.get(field) for field in order)
+    # Still referenced, so a copy removed earlier comes back.
+    restore = current.deleted is not None
+    if not (fill_order or restore):
+        return "unchanged"
+    if dry_run:
+        return "updated"
+    if restore:
+        current.undelete()
+    if restore and newest is not None:
+        metadata = _refresh_from(current, newest, shared)
+    if fill_order:
+        metadata = {**metadata, **order}
+    current.metadata = metadata
+    current.save()
+    return "updated"
+
+
 class Command(WebsiteFilterCommand):
     """Copy content that sites reference on another site into the sites"""
 
@@ -74,20 +134,12 @@ class Command(WebsiteFilterCommand):
             if current is not None and current.type != content_type:
                 # The id is taken by something else on this site.
                 return "conflict"
+            # A copy another site has is newer than the source once it has
+            # been edited there, so it is what a new or restored copy takes
+            # its values from.
+            newest = _newest_copy(website, shared, content_type, text_id)
             if current is not None:
-                metadata = current.metadata or {}
-                fill_order = any(not metadata.get(field) for field in order)
-                # Still referenced, so a copy removed earlier comes back.
-                restore = current.deleted is not None
-                if not (fill_order or restore):
-                    return "unchanged"
-                if not dry_run:
-                    if restore:
-                        current.undelete()
-                    if fill_order:
-                        current.metadata = {**metadata, **order}
-                    current.save()
-                return "updated"
+                return _update_existing(current, newest, shared, order, dry_run)
             if dry_run:
                 return "created"
             values = {
@@ -96,18 +148,8 @@ class Command(WebsiteFilterCommand):
                 "metadata": source.metadata or {},
             }
             if shared:
-                # A copy another site already has is newer than the source
-                # once it has been edited there. Either way, the values that
-                # belong to one site are not carried into another.
-                newest = (
-                    WebsiteContent.objects.filter(
-                        type=content_type,
-                        text_id=text_id,
-                        website__starter__slug__in=shared.get("starters") or [],
-                    )
-                    .order_by("-updated_on")
-                    .first()
-                )
+                # The values that belong to one site are not carried into
+                # another.
                 values = shared_values(newest or source, shared)
             values["metadata"] = {**values["metadata"], **order}
             derived = _get_derived_website_content_data(
@@ -120,7 +162,7 @@ class Command(WebsiteFilterCommand):
                 type=content_type,
                 text_id=text_id,
                 owner=website.owner,
-                updated_by=source.updated_by,
+                updated_by=(newest or source).updated_by,
                 **values,
                 **derived,
             )

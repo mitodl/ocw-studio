@@ -810,3 +810,38 @@ def test_copy_related_content_uses_current_values_and_no_local_fields(sites):
         if sql.startswith('INSERT INTO "websites_websitecontent"')
     )
     assert lock < insert
+
+
+def test_copy_related_content_refreshes_a_restored_copy(sites):
+    """A copy removed here and edited elsewhere comes back with the edit"""
+    source = WebsiteFactory.create(name="people-source", published=True)
+    editor = UserFactory.create()
+    _person(source)
+    removed = _person(sites[0], order="7")
+    removed.delete()
+    edited = _person(sites[1], title="Ada Lovelace", order="2")
+    edited.updated_by = editor
+    edited.save()
+    WebsiteContentFactory.create(
+        website=sites[0],
+        type="sitemetadata",
+        metadata={"people": {"content": [PERSON_ID], "website": source.name}},
+    )
+    call_command(
+        "copy_related_content_into_sites",
+        "--field",
+        "people",
+        "--type",
+        PERSON_TYPE,
+        "--source",
+        source.name,
+        "--order-field",
+        "order",
+        "--filter",
+        sites[0].name,
+    )
+    restored = WebsiteContent.objects.get(website=sites[0], text_id=PERSON_ID)
+    assert restored.pk == removed.pk
+    assert restored.title == "Ada Lovelace"
+    assert restored.metadata["order"] == "7"
+    assert restored.updated_by == editor
