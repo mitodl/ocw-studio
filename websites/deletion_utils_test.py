@@ -15,6 +15,22 @@ from websites.models import WebsiteContent
 
 
 @pytest.mark.django_db
+def test_delete_resource_without_s3_key(mocker):
+    """The resource's file path can outlive its DriveFile's S3 key."""
+    mocker.patch("websites.deletion_utils.get_drive_service")
+    delete = mocker.patch("websites.deletion_utils.delete_s3_objects.delay")
+    resource = WebsiteContentFactory.create(type=CONTENT_TYPE_RESOURCE, file="file.pdf")
+    drive_file = DriveFileFactory.create(
+        website=resource.website, resource=resource, s3_key=None
+    )
+
+    delete_resource(resource)
+
+    assert not DriveFile.objects.filter(pk=drive_file.pk).exists()
+    delete.assert_not_called()
+
+
+@pytest.mark.django_db
 def test_delete_pre_existing_video(mocker):
     """
     Deleting a video with _resource relation fields deletes caption and transcript.

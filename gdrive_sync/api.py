@@ -209,14 +209,21 @@ def _get_or_create_drive_file(
         file_data.update({"file_id": file_obj.get(DRIVE_FILE_ID)})
 
         if replace_file and existing_file_same_path:
-            # A drive file already exists on the same path.
-            # We'll detach the resource from this one and attach it
-            # to a new DriveFile.
-            file_data.update(
-                {
-                    "resource": existing_file_same_path.resource,
-                }
-            )
+            file_data["resource_id"] = existing_file_same_path.resource_id
+            key = existing_file_same_path.s3_key
+            if key and not existing_file_same_path.is_video():
+                shared = (
+                    DriveFile.objects.filter(s3_key=key)
+                    .exclude(pk=existing_file_same_path.pk)
+                    .exists()
+                    or WebsiteContent.objects.filter(file__in=[key, f"/{key}"])
+                    .exclude(pk=existing_file_same_path.resource_id)
+                    .exists()
+                )
+                if not shared:
+                    file_data["s3_key"] = key
+                # Keep the delete signal from removing the shared or reused object.
+                existing_file_same_path.s3_key = None
             existing_file_same_path.resource = None
             existing_file_same_path.save()
             delete_drive_file(existing_file_same_path, sync_date)
@@ -735,9 +742,15 @@ def rename_file(obj_text_id, obj_new_filename):
     df_path = df.s3_key.split("/")
     df_path[-1] = new_filename
     new_key = "/".join(df_path)
-    # check if an object with the new filename already exists in this course
-    destination = WebsiteContent.objects.filter(website=site, file=new_key).first()
-    if destination:
+    destinations = list(
+        WebsiteContent.objects.filter(file__in=[new_key, f"/{new_key}"])
+    )
+    if destinations:
+        destination = destinations[0]
+        if len(destinations) > 1 or destination.website_id != site.pk:
+            holders = [(d.website.name, d.text_id) for d in destinations]
+            msg = f"Destination file is shared or belongs to another website: {holders}"
+            raise ValueError(msg)
         if destination == obj:
             msg = "New filename is the same as the existing filename."
             raise ValueError(msg)
@@ -757,6 +770,7 @@ def rename_file(obj_text_id, obj_new_filename):
         backend = get_sync_backend(site)
         backend.sync_all_content_to_backend()
 
+    DriveFile.objects.filter(s3_key=new_key).exclude(pk=df.pk).update(s3_key=None)
     old_key = df.s3_key
     df.s3_key = new_key
     obj.file = new_key

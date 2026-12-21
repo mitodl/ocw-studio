@@ -4,6 +4,7 @@ import logging
 import os
 import re
 from copy import deepcopy
+from itertools import count
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -46,6 +47,7 @@ from websites.utils import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import datetime
 
     from django.core.files.uploadedfile import UploadedFile
@@ -97,17 +99,20 @@ def get_valid_new_slug(slug_base: str, path: str) -> str:
     return find_available_name(starter_qset, slug_base, "slug", max_length=30)
 
 
-def find_available_name(
+def find_available_name(  # noqa: PLR0913
     website_content_qset: QuerySet,
     initial_filename_base: str,
     fieldname: str,
     max_length: int | None = CONTENT_FILENAME_MAX_LEN,
     extension: str | None = None,
+    *,
+    is_reserved: Callable[[str], bool] | None = None,
 ) -> str:
     """
     Returns a filename with the lowest possible suffix given some base filename. If the applied suffix
     makes the filename longer than the filename max length, characters are removed from the
-    right of the filename to make room.
+    right of the filename to make room. If provided, is_reserved skips names
+    already in use outside the queryset.
 
     EXAMPLES:
     initial_filename_base = "myfile"
@@ -125,12 +130,12 @@ def find_available_name(
     """  # noqa: D401, E501
     # Keeps track of the number of characters that must be cut from the filename to be less than  # noqa: E501
     # the filename max length when the suffix is applied.
-    chars_to_truncate = 0 if len(initial_filename_base) < max_length else 1
+    extension = extension or ""
+    max_stem_length = max_length - len(extension)
+    chars_to_truncate = max(0, len(initial_filename_base) + 1 - max_stem_length)
     # Any query for suffixed filenames could come up empty. The minimum suffix will be added to  # noqa: E501
     # the filename in that case.
     current_min_suffix = 2
-    if extension is None:
-        extension = ""
     while chars_to_truncate < len(initial_filename_base):
         name_base = initial_filename_base[
             0 : len(initial_filename_base) - chars_to_truncate
@@ -145,20 +150,18 @@ def find_available_name(
         max_suffix = max_or_none(
             int(filename[len(name_base) :]) for filename in existing_names
         )
-        if max_suffix is None:
-            return f"{''.join([name_base, str(current_min_suffix)])}{extension}"
-        else:
-            next_suffix = max_suffix + 1
-            candidate_name = "".join([name_base, str(next_suffix), extension])
-            # If the next suffix adds a digit and causes the filename to exceed the character limit,  # noqa: E501
-            # keep searching.
-            if len(candidate_name) <= max_length:
+        next_suffix = current_min_suffix if max_suffix is None else max_suffix + 1
+        for suffix in count(next_suffix):
+            candidate_name = f"{name_base}{suffix}{extension}"
+            if len(candidate_name) > max_length:
+                break
+            if is_reserved is None or not is_reserved(candidate_name):
                 return candidate_name
         # At this point, we know there are no suffixes left to add to this filename base that was tried,  # noqa: E501
         # so we will need to remove characters from the end of that filename base to make room for a longer  # noqa: E501
         # suffix.
         chars_to_truncate = chars_to_truncate + 1
-        available_suffix_digits = max_length - (
+        available_suffix_digits = max_stem_length - (
             len(initial_filename_base) - chars_to_truncate
         )
         # If there is space for 4 digits for the suffix, the minimum value it could be is 1000, or 10^3  # noqa: E501

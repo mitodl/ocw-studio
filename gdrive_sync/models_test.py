@@ -47,6 +47,34 @@ def test_get_valid_s3_key():
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("prefix", ["", "/"], ids=["plain", "leading_slash"])
+def test_get_valid_s3_key_skips_studio_resource(prefix):
+    """A resource without a DriveFile can already own the upload path."""
+    upload = DriveFileFactory.create(
+        name="file.png", mime_type="image/png", s3_key=None
+    )
+    base = f"{upload.website.s3_path}/file"
+    WebsiteContentFactory.create(
+        website=upload.website, type=CONTENT_TYPE_RESOURCE, file=f"{prefix}{base}.png"
+    )
+
+    assert upload.get_valid_s3_key() == f"{base}2.png"
+
+
+@pytest.mark.django_db
+def test_get_valid_s3_key_skips_occupied_drive_suffix():
+    """A similar name matching the suffix query must not hide an occupied key."""
+    upload = DriveFileFactory.create(
+        name="notes.pdf", mime_type="application/pdf", s3_key=None
+    )
+    path = upload.website.s3_path
+    for name in ("notes.pdf", "notes2.pdf", "notes2-pdf.pdf"):
+        DriveFileFactory.create(website=upload.website, s3_key=f"{path}/{name}")
+
+    assert upload.get_valid_s3_key() == f"{path}/notes3.pdf"
+
+
+@pytest.mark.django_db
 def test_get_content_dependencies():
     """get_content_dependencies should return content that uses `drive_file.resource`."""
     for starter, item, field in all_starters_items_fields():
