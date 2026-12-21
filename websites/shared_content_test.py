@@ -768,3 +768,45 @@ def test_queueing_a_sync_carries_on_after_a_failure(
     with django_capture_on_commit_callbacks(execute=True):
         queue_backend_sync(sites[:2])
     assert mock_sync.call_count == 2
+
+
+def test_copy_related_content_uses_current_values_and_no_local_fields(sites):
+    """A new copy takes what other sites have now, minus their own fields"""
+    source = WebsiteFactory.create(name="people-source", published=True)
+    _person(source, order="9", first_name="Ada")
+    _person(sites[1], title="Ada Lovelace", order="4", first_name="Augusta")
+    for site in (sites[0], sites[2]):
+        WebsiteContentFactory.create(
+            website=site,
+            type="sitemetadata",
+            metadata={"people": {"content": [PERSON_ID], "website": source.name}},
+        )
+    args = ["--field", "people", "--type", PERSON_TYPE, "--source", source.name]
+    with CaptureQueriesContext(connection) as queries:
+        call_command(
+            "copy_related_content_into_sites",
+            *args,
+            "--order-field",
+            "order",
+            "--filter",
+            sites[0].name,
+        )
+    call_command("copy_related_content_into_sites", *args, "--filter", sites[2].name)
+
+    copy = WebsiteContent.objects.get(website=sites[0], text_id=PERSON_ID)
+    # Edited on another site since the source was written, so that wins.
+    assert copy.title == "Ada Lovelace"
+    assert copy.metadata["first_name"] == "Augusta"
+    assert copy.metadata["order"] == "1"
+    # With no order asked for, no other site's order is taken either.
+    unordered = WebsiteContent.objects.get(website=sites[2], text_id=PERSON_ID)
+    assert "order" not in unordered.metadata
+
+    statements = [query["sql"] for query in queries.captured_queries]
+    lock = next(i for i, sql in enumerate(statements) if "pg_advisory_xact_lock" in sql)
+    insert = next(
+        i
+        for i, sql in enumerate(statements)
+        if sql.startswith('INSERT INTO "websites_websitecontent"')
+    )
+    assert lock < insert

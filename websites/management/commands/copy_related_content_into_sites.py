@@ -17,6 +17,7 @@ from django.db import transaction
 from main.management.commands.filter import WebsiteFilterCommand
 from websites.constants import CONTENT_TYPE_METADATA
 from websites.models import Website, WebsiteContent
+from websites.shared_content import get_shared_config, lock_shared_key, shared_values
 from websites.site_config_api import SiteConfig
 from websites.views import _get_derived_website_content_data
 
@@ -48,7 +49,84 @@ class Command(WebsiteFilterCommand):
             help="Queue a backend content sync for each changed site",
         )
 
-    def handle(self, *args, **options):  # noqa: C901, PLR0912, PLR0915
+    def copy_one(  # noqa: PLR0913
+        self, website, site_config, shared, source, *, order, dry_run
+    ):
+        """
+        Copy one item into a site, or bring the site's own copy up to date.
+
+        Returns "created", "updated", "conflict" or "unchanged". Runs in its
+        own transaction and, for a shared type, under the same lock as an edit
+        or a copy made in the CMS, so it cannot collide with one and reads
+        values that are current. The site's row is locked too, so a sync that
+        is finishing the removal of a copy cannot delete it while it is being
+        restored here.
+        """
+        content_type, text_id = source.type, source.text_id
+        with transaction.atomic():
+            if shared:
+                lock_shared_key(content_type, text_id)
+            current = (
+                WebsiteContent.all_objects.select_for_update()
+                .filter(website=website, text_id=text_id)
+                .first()
+            )
+            if current is not None and current.type != content_type:
+                # The id is taken by something else on this site.
+                return "conflict"
+            if current is not None:
+                metadata = current.metadata or {}
+                fill_order = any(not metadata.get(field) for field in order)
+                # Still referenced, so a copy removed earlier comes back.
+                restore = current.deleted is not None
+                if not (fill_order or restore):
+                    return "unchanged"
+                if not dry_run:
+                    if restore:
+                        current.undelete()
+                    if fill_order:
+                        current.metadata = {**metadata, **order}
+                    current.save()
+                return "updated"
+            if dry_run:
+                return "created"
+            values = {
+                "title": source.title,
+                "markdown": source.markdown,
+                "metadata": source.metadata or {},
+            }
+            if shared:
+                # A copy another site already has is newer than the source
+                # once it has been edited there. Either way, the values that
+                # belong to one site are not carried into another.
+                newest = (
+                    WebsiteContent.objects.filter(
+                        type=content_type,
+                        text_id=text_id,
+                        website__starter__slug__in=shared.get("starters") or [],
+                    )
+                    .order_by("-updated_on")
+                    .first()
+                )
+                values = shared_values(newest or source, shared)
+            values["metadata"] = {**values["metadata"], **order}
+            derived = _get_derived_website_content_data(
+                request_data={"type": content_type, "text_id": text_id, **values},
+                site_config=site_config,
+                website_pk=website.pk,
+            )
+            WebsiteContent.objects.create(
+                website=website,
+                type=content_type,
+                text_id=text_id,
+                owner=website.owner,
+                updated_by=source.updated_by,
+                **values,
+                **derived,
+            )
+            return "created"
+
+    def handle(self, *args, **options):  # noqa: C901
         super().handle(*args, **options)
         if not self.filter_list and not options["all"]:
             self.stderr.write("Give --filter <site names>, or --all for every site.")
@@ -92,67 +170,25 @@ class Command(WebsiteFilterCommand):
             if not text_ids:
                 continue
             text_ids = list(dict.fromkeys(text_ids))  # a repeated reference
-            # One transaction per site, with its rows locked, so a sync that
-            # is finishing the removal of a copy cannot delete it while it is
-            # being restored here.
-            with transaction.atomic():
-                site_rows = WebsiteContent.all_objects.select_for_update().filter(
-                    website=website, text_id__in=text_ids
+            shared = get_shared_config(website, content_type)
+            site_changed = False
+            for position, text_id in enumerate(text_ids, start=1):
+                source = sources.get(text_id)
+                if source is None:
+                    missing += 1
+                    continue
+                outcome = self.copy_one(
+                    website,
+                    site_config,
+                    shared,
+                    source,
+                    order={order_field: str(position)} if order_field else {},
+                    dry_run=dry_run,
                 )
-                existing = {content.text_id: content for content in site_rows}
-                site_changed = False
-                for position, text_id in enumerate(text_ids, start=1):
-                    source = sources.get(text_id)
-                    if source is None:
-                        missing += 1
-                        continue
-                    order = {order_field: str(position)} if order_field else {}
-                    current = existing.get(text_id)
-                    if current is not None and current.type != content_type:
-                        # The id is taken by something else on this site.
-                        conflicts += 1
-                        continue
-                    if current is not None:
-                        metadata = current.metadata or {}
-                        fill_order = bool(order_field and not metadata.get(order_field))
-                        # Still referenced, so a copy removed earlier comes back.
-                        restore = current.deleted is not None
-                        if fill_order or restore:
-                            updated += 1
-                            site_changed = True
-                            if not dry_run:
-                                if restore:
-                                    current.undelete()
-                                if fill_order:
-                                    current.metadata = {**metadata, **order}
-                                current.save()
-                        continue
-                    created += 1
-                    site_changed = True
-                    if dry_run:
-                        continue
-                    metadata = {**(source.metadata or {}), **order}
-                    derived = _get_derived_website_content_data(
-                        request_data={
-                            "type": content_type,
-                            "text_id": text_id,
-                            "title": source.title,
-                            "metadata": metadata,
-                        },
-                        site_config=site_config,
-                        website_pk=website.pk,
-                    )
-                    WebsiteContent.objects.create(
-                        website=website,
-                        type=content_type,
-                        text_id=text_id,
-                        title=source.title,
-                        markdown=source.markdown,
-                        metadata=metadata,
-                        owner=website.owner,
-                        updated_by=source.updated_by,
-                        **derived,
-                    )
+                created += outcome == "created"
+                updated += outcome == "updated"
+                conflicts += outcome == "conflict"
+                site_changed = site_changed or outcome in ("created", "updated")
             if site_changed:
                 changed_sites.append(website)
 
