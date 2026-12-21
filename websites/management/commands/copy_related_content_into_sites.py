@@ -107,9 +107,9 @@ class Command(WebsiteFilterCommand):
         Returns "created", "updated", "conflict" or "unchanged". Runs in its
         own transaction and, for a shared type, under the same lock as an edit
         or a copy made in the CMS, so it cannot collide with one and reads
-        values that are current. The site's row is locked too, so a sync that
-        is finishing the removal of a copy cannot delete it while it is being
-        restored here.
+        values that are current. The site's copy is read with a row lock, the
+        one a sync takes before it removes a copy for good, so a copy cannot
+        be deleted while it is being restored here.
         """
         content_type, text_id = source.type, source.text_id
         with transaction.atomic():

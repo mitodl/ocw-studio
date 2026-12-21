@@ -108,10 +108,26 @@ def test_delete_content_in_backend(gitlab):
     """delete_content_in_backend should call API delete_content_file."""
     content = gitlab.backend.website.websitecontent_set.all().last()
     content_sync_state = content.content_sync_state
+    content.delete()
     gitlab.backend.delete_content_in_backend(content_sync_state)
     gitlab.api.delete_content_file.assert_called_once_with(content)
     assert ContentSyncState.objects.filter(id=content_sync_state.id).first() is None
-    assert WebsiteContent.objects.filter(id=content.id).first() is None
+    assert WebsiteContent.all_objects.filter(id=content.id).first() is None
+
+
+def test_delete_content_in_backend_keeps_restored_content(gitlab):
+    """Content restored while its file was being removed is kept and synced again"""
+    content = gitlab.backend.website.websitecontent_set.all().last()
+    content_sync_state = content.content_sync_state
+    content_sync_state.synced_checksum = "abc"
+    content_sync_state.data = {"filepath": "content/page.md"}
+    content_sync_state.save()
+    gitlab.backend.delete_content_in_backend(content_sync_state)
+    gitlab.api.delete_content_file.assert_called_once_with(content)
+    assert WebsiteContent.objects.filter(id=content.id).exists()
+    content_sync_state.refresh_from_db()
+    assert content_sync_state.synced_checksum is None
+    assert content_sync_state.data is None
 
 
 @pytest.mark.parametrize("override_user", [True, False])

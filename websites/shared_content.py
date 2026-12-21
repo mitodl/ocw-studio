@@ -312,17 +312,14 @@ def shared_values(source: WebsiteContent, shared: dict) -> dict:
     }
 
 
-def apply_shared_values(copy: WebsiteContent, values: dict, shared: dict):
+def merged_metadata(copy: WebsiteContent, values: dict, shared: dict) -> dict:
     """
-    Set a copy's shared values, keeping the fields that belong to its site.
+    Return shared metadata joined with the fields that belong to a copy's site.
 
-    ``values`` is what ``shared_values`` returned for another copy. The copy
-    is not saved.
+    ``values`` is what ``shared_values`` returned for another copy.
     """
     local_fields = set(shared.get("local_fields") or [])
-    copy.title = values["title"]
-    copy.markdown = values["markdown"]
-    copy.metadata = {
+    return {
         **values["metadata"],
         **{
             key: value
@@ -330,6 +327,18 @@ def apply_shared_values(copy: WebsiteContent, values: dict, shared: dict):
             if key in local_fields
         },
     }
+
+
+def apply_shared_values(copy: WebsiteContent, values: dict, shared: dict):
+    """
+    Set a copy's shared values, keeping the fields that belong to its site.
+
+    ``values`` is what ``shared_values`` returned for another copy. The copy
+    is not saved.
+    """
+    copy.title = values["title"]
+    copy.markdown = values["markdown"]
+    copy.metadata = merged_metadata(copy, values, shared)
 
 
 def lock_shared_text_id(shared: dict, content_type: str, text_id: str, *, also=None):
@@ -397,7 +406,6 @@ def propagate_shared_content(instance: WebsiteContent, user=None) -> list[Websit
     if not shared:
         return []
     values = shared_values(instance, shared)
-    local_fields = set(shared.get("local_fields") or [])
 
     siblings = list(
         _copies_queryset(shared, instance.type)
@@ -410,12 +418,7 @@ def propagate_shared_content(instance: WebsiteContent, user=None) -> list[Websit
     changed = []
     now = now_in_utc()
     for sibling in siblings:
-        local = {
-            key: value
-            for key, value in (sibling.metadata or {}).items()
-            if key in local_fields
-        }
-        new_metadata = {**values["metadata"], **local}
+        new_metadata = merged_metadata(sibling, values, shared)
         if (
             sibling.title == values["title"]
             and sibling.markdown == values["markdown"]
