@@ -642,31 +642,39 @@ def check_incomplete_publish_build_statuses():  # noqa: C901
 
 
 @app.task(acks_late=True)
-def update_websites_in_root_website(*, commit_user_id: int | None = None):
-    """
-    Get all websites published to draft / live at least once, and for each one create or update
-    a WebsiteContent object of type website in the website denoted by settings.ROOT_WEBSITE_NAME
-    """  # noqa: E501
+def update_websites_in_root_website(
+    *, commit_user_id: int | None = None, website_short_ids: list[str] | None = None
+):
+    """Rebuild root listings for the selected websites, or all websites if omitted."""
     if settings.CONTENT_SYNC_BACKEND:
         commit_user = (
             User.objects.get(pk=commit_user_id, is_active=True)
             if commit_user_id is not None
             else None
         )
+        if website_short_ids == []:
+            return
         root_website = Website.objects.get(name=settings.ROOT_WEBSITE_NAME)
         # Get all sites, minus any sites that have never been successfully published
         # and have downloading disabled
         sites = get_publishable_sites(is_offline=True)
         # Exclude the root website
         sites = sites.exclude(name=settings.ROOT_WEBSITE_NAME)
+        content_filter = Q(website=root_website, type=CONTENT_TYPE_WEBSITE)
+        listing_filter = content_filter & Q(dirpath=WEBSITE_LISTING_DIRPATH)
+        listings = WebsiteContent.bulk_objects
+        if website_short_ids is not None:
+            sites = sites.filter(short_id__in=website_short_ids)
+            # Scope by every selected site, including those no longer publishable
+            listing_filter &= Q(filename__in=website_short_ids)
+            content_filter = listing_filter
+            listings = listings.filter(listing_filter)
 
         # Remove the root website's listings for sites that are no longer publishable.
         # Test sites are never publishable, so their listings are kept.
-        WebsiteContent.objects.filter(
-            website=root_website,
-            type=CONTENT_TYPE_WEBSITE,
-            dirpath=WEBSITE_LISTING_DIRPATH,
-        ).exclude(filename__in=sites.values("short_id")).exclude(
+        WebsiteContent.objects.filter(listing_filter).exclude(
+            filename__in=sites.values("short_id")
+        ).exclude(
             filename__in=Website.objects.filter(
                 name__in=settings.OCW_TEST_SITE_SLUGS
             ).values("short_id")
@@ -681,7 +689,7 @@ def update_websites_in_root_website(*, commit_user_id: int | None = None):
             "is_page_content",
             "metadata",
         ]
-        with WebsiteContent.bulk_objects.bulk_update_or_create_context(
+        with listings.bulk_update_or_create_context(
             fields, match_field="filename", batch_size=100
         ) as bulk_update:
             for website in sites:
@@ -704,9 +712,8 @@ def update_websites_in_root_website(*, commit_user_id: int | None = None):
                         metadata=get_website_in_root_website_metadata(website, version),
                     )
                 )
-        website_content = WebsiteContent.objects.filter(
-            website=root_website, type=CONTENT_TYPE_WEBSITE
-        )
+
+        website_content = WebsiteContent.objects.filter(content_filter)
         with ContentSyncState.objects.bulk_update_or_create_context(
             ["content", "current_checksum"], match_field="content", batch_size=100
         ) as bulk_update:
@@ -719,9 +726,7 @@ def update_websites_in_root_website(*, commit_user_id: int | None = None):
         backend = api.get_sync_backend(website=root_website)
         # Include the soft-deleted listings, so the sync removes them from git
         backend.sync_all_content_to_backend(
-            query_set=WebsiteContent.all_objects.filter(
-                website=root_website, type=CONTENT_TYPE_WEBSITE
-            ),
+            query_set=WebsiteContent.all_objects.filter(content_filter),
             commit_user=commit_user,
         )
 
