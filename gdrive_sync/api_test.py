@@ -1169,11 +1169,48 @@ def _assert_rename_rejected(rename_setup, destination, message):
     return str(exc.value)
 
 
-def test_rename_file(rename_setup):
-    """An unused filename requires no full site sync."""
+def test_rename_file(rename_setup, settings):
+    """An unused filename requires neither a Git author nor a sync."""
+    settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     drive_file, bucket, backend = rename_setup
     _rename_and_check_move(drive_file, bucket)
     backend.assert_not_called()
+
+
+def test_rename_file_strips_only_the_extension(rename_setup):
+    """Trailing letters shared with the extension stay in the filename."""
+    drive_file, _, _ = rename_setup
+    rename_file(drive_file.resource.text_id, "transcript.txt")
+    drive_file.refresh_from_db()
+    assert drive_file.s3_key == f"{drive_file.website.s3_path}/transcript.txt"
+    assert drive_file.resource.filename == "transcript"
+
+
+def test_rename_file_rejects_extensionless_overwrite(rename_setup, settings):
+    """Reject an extensionless overwrite before syncing the deletion."""
+    settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
+    drive_file, _, backend = rename_setup
+    site = drive_file.website
+    destination = WebsiteContentFactory.create(
+        website=site, type=CONTENT_TYPE_RESOURCE, file=f"{site.s3_path}/makefile"
+    )
+
+    with pytest.raises(ValueError, match="name and an extension"):
+        rename_file(drive_file.resource.text_id, "makefile", commit_user=site.owner)
+
+    backend.assert_not_called()
+    destination.refresh_from_db()
+    assert destination.deleted is None
+
+
+@pytest.mark.parametrize(
+    "filename", ["lecture", "lecture.", "!!!", "!!!.pdf", "!!!.tar.gz"]
+)
+def test_rename_file_rejects_invalid_filename(rename_setup, filename):
+    """Require both a nonempty slug and an extension."""
+    drive_file, _, _ = rename_setup
+    with pytest.raises(ValueError, match="name and an extension"):
+        rename_file(drive_file.resource.text_id, filename)
 
 
 def test_rename_file_same_name(rename_setup):
@@ -1207,17 +1244,39 @@ def test_rename_file_shared_destination(rename_setup, case):
 
 @pytest.mark.parametrize("prefix", ["", "/"], ids=["plain", "leading_slash"])
 def test_rename_file_overwrites_unused_destination(
-    rename_setup, rename_destination, prefix
+    rename_setup, rename_destination, prefix, settings
 ):
     """A page linking to the source does not block replacement of the destination"""
+    settings.CONTENT_SYNC_BACKEND = ""
     drive_file, bucket, backend = rename_setup
     rename_destination.file = f"{prefix}{rename_destination.file.name}"
     rename_destination.save(update_fields=["file"])
     _page_linking_to(drive_file.resource)
     _rename_and_check_move(drive_file, bucket)
     assert WebsiteContent.deleted_objects.filter(pk=rename_destination.pk).exists()
-    backend.assert_called_once_with(drive_file.website)
-    backend.return_value.sync_all_content_to_backend.assert_called_once_with()
+    backend.assert_not_called()
+
+
+@pytest.mark.parametrize("rename_destination", [True], indirect=True)
+def test_non_page_overwrite_can_share_filename(
+    rename_setup, rename_destination, settings
+):
+    """The unique page filename constraint does not apply to a non-page source."""
+    settings.CONTENT_SYNC_BACKEND = ""
+    drive_file, _, backend = rename_setup
+    source = drive_file.resource
+    WebsiteContentFactory.create(
+        website=source.website,
+        is_page_content=True,
+        dirpath=source.dirpath,
+        filename="new_name",
+    )
+
+    rename_file(source.text_id, "new_name.pdf", commit_user=source.website.owner)
+
+    source.refresh_from_db()
+    assert source.filename == "new_name"
+    backend.assert_not_called()
 
 
 @pytest.fixture

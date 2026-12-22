@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from boto3.s3.transfer import TransferConfig
 from django.conf import settings
+from django.core.management import CommandError
 from django.db import transaction
 from django.utils.text import slugify
 from google.oauth2.service_account import (  # pylint:disable=no-name-in-module
@@ -41,7 +42,6 @@ from gdrive_sync.constants import (
 )
 from gdrive_sync.models import DriveFile
 from main.s3_utils import get_boto3_resource
-from main.utils import get_dirpath_and_filename
 from videos.api import create_media_convert_job
 from videos.caption_filenames import (
     CAPTIONS,
@@ -76,6 +76,8 @@ from websites.utils import (
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from datetime import datetime
+
+    from users.models import User
 
 log = logging.getLogger(__name__)
 
@@ -725,20 +727,45 @@ def update_sync_status(website: Website, sync_datetime: datetime):
     website.save()
 
 
+def _check_overwrite_filename(
+    source: WebsiteContent, destination: WebsiteContent, filename: str
+):
+    """Check the page filename constraint before deleting the destination in Git."""
+    if not source.is_page_content:
+        return
+    holder = (
+        WebsiteContent.all_objects.filter(
+            website=source.website,
+            dirpath=source.dirpath,
+            filename=filename,
+            is_page_content=True,
+        )
+        .exclude(pk__in=[source.pk, destination.pk])
+        .first()
+    )
+    if holder:
+        state = "awaiting deletion from Git" if holder.deleted else "in use"
+        msg = f"Filename {filename} belongs to {holder.text_id}, which is {state}."
+        raise ValueError(msg)
+
+
 @transaction.atomic
-def rename_file(obj_text_id, obj_new_filename):
-    """Rename the file on S3 associated with the WebsiteContent object to a new filename."""  # noqa: E501
+def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = None):
+    """Rename an S3 file, attributing any destination deletion in Git to the user."""
     obj = WebsiteContent.objects.get(text_id=obj_text_id)
     site = obj.website
     df = DriveFile.objects.get(resource=obj)
-    s3 = get_boto3_resource("s3")
     # slugify just the provided name and then make the extensions lowercase
     filepath = Path(obj_new_filename)
-    new_filename = slugify(
-        obj_new_filename.rstrip("".join(filepath.suffixes)), allow_unicode=True
-    )
-    if filepath.suffixes:
-        new_filename += "".join(filepath.suffixes).lower()
+    suffixes = "".join(filepath.suffixes)
+    basename = slugify(obj_new_filename.removesuffix(suffixes), allow_unicode=True)
+    if not basename or not filepath.suffix[1:].strip():
+        msg = "New filename must include a name and an extension."
+        raise ValueError(msg)
+
+    s3 = get_boto3_resource("s3")
+    new_filename = basename + suffixes.lower()
+    filename = Path(new_filename).stem
     df_path = df.s3_key.split("/")
     df_path[-1] = new_filename
     new_key = "/".join(df_path)
@@ -764,17 +791,25 @@ def rename_file(obj_text_id, obj_new_filename):
                 "Not renaming file due to dependencies in existing content: "
                 + str(dependencies)
             )
+        _check_overwrite_filename(obj, destination, filename)
+        if settings.CONTENT_SYNC_BACKEND and commit_user is None:
+            msg = "--user is required for overwrites with Git sync enabled."
+            raise CommandError(msg)
 
         log.info("Found existing file with same name. Overwriting it.")
         destination.delete()
-        backend = get_sync_backend(site)
-        backend.sync_all_content_to_backend()
+        if settings.CONTENT_SYNC_BACKEND:
+            # Sync the deletion now to free the destination filename before saving
+            get_sync_backend(site).sync_all_content_to_backend(
+                query_set=WebsiteContent.deleted_objects.filter(pk=destination.pk),
+                commit_user=commit_user,
+            )
 
     DriveFile.objects.filter(s3_key=new_key).exclude(pk=df.pk).update(s3_key=None)
     old_key = df.s3_key
     df.s3_key = new_key
     obj.file = new_key
-    obj.filename = get_dirpath_and_filename(new_filename)[1]
+    obj.filename = filename
     df.save()
     obj.save()
 
