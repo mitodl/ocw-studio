@@ -752,7 +752,11 @@ def _check_rename_filename(
 
 @transaction.atomic
 def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = None):
-    """Rename an S3 file, attributing any destination deletion in Git to the user."""
+    """Rename an S3 file, attributing it and any destination deletion to the user."""
+    if settings.CONTENT_SYNC_BACKEND and commit_user is None:
+        msg = "--user is required when Git sync is enabled."
+        raise CommandError(msg)
+
     obj = WebsiteContent.objects.get(text_id=obj_text_id)
     site = obj.website
     df = DriveFile.objects.get(resource=obj)
@@ -795,10 +799,6 @@ def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = Non
 
     _check_rename_filename(obj, destination, filename)
     if destination:
-        if settings.CONTENT_SYNC_BACKEND and commit_user is None:
-            msg = "--user is required for overwrites with Git sync enabled."
-            raise CommandError(msg)
-
         log.info("Found existing file with same name. Overwriting it.")
         destination.delete()
         if settings.CONTENT_SYNC_BACKEND:
@@ -813,6 +813,7 @@ def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = Non
     df.s3_key = new_key
     obj.file = new_key
     obj.filename = filename
+    obj.updated_by = commit_user or obj.updated_by
     df.save()
     obj.save()
 

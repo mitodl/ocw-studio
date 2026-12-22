@@ -29,8 +29,8 @@ class Command(BaseCommand):
         parser.add_argument(
             "--user",
             help=(
-                "Email address of the active Studio user, required only when "
-                "overwriting a resource with Git sync enabled"
+                "Email address of the active Studio user performing the rename "
+                "(required when Git sync is enabled)"
             ),
         )
 

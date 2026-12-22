@@ -1137,10 +1137,10 @@ def _bucket_contents(bucket):
     return {obj.key: obj.get()["Body"].read() for obj in bucket.objects.all()}
 
 
-def _rename_and_check_move(drive_file, bucket):
+def _rename_and_check_move(drive_file, bucket, *, commit_user=None):
     source = drive_file.resource
     original = bucket.Object(drive_file.s3_key).get()["Body"].read()
-    rename_file(source.text_id, "new_name.pdf")
+    rename_file(source.text_id, "new_name.pdf", commit_user=commit_user)
 
     source.refresh_from_db()
     drive_file.refresh_from_db()
@@ -1170,10 +1170,10 @@ def _assert_rename_rejected(rename_setup, destination, message):
 
 
 def test_rename_file(rename_setup, settings):
-    """An unused filename requires neither a Git author nor a sync."""
+    """Renaming to an unused filename leaves the change pending."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     drive_file, bucket, backend = rename_setup
-    _rename_and_check_move(drive_file, bucket)
+    _rename_and_check_move(drive_file, bucket, commit_user=drive_file.website.owner)
     backend.assert_not_called()
 
 
