@@ -727,12 +727,13 @@ def update_sync_status(website: Website, sync_datetime: datetime):
     website.save()
 
 
-def _check_overwrite_filename(
-    source: WebsiteContent, destination: WebsiteContent, filename: str
+def _check_rename_filename(
+    source: WebsiteContent, destination: WebsiteContent | None, filename: str
 ):
-    """Check the page filename constraint before deleting the destination in Git."""
+    """Check the page filename constraint before renaming or deleting anything."""
     if not source.is_page_content:
         return
+    excluded_pks = [source.pk, destination.pk] if destination else [source.pk]
     holder = (
         WebsiteContent.all_objects.filter(
             website=source.website,
@@ -740,7 +741,7 @@ def _check_overwrite_filename(
             filename=filename,
             is_page_content=True,
         )
-        .exclude(pk__in=[source.pk, destination.pk])
+        .exclude(pk__in=excluded_pks)
         .first()
     )
     if holder:
@@ -772,8 +773,8 @@ def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = Non
     destinations = list(
         WebsiteContent.objects.filter(file__in=[new_key, f"/{new_key}"])
     )
-    if destinations:
-        destination = destinations[0]
+    destination = destinations[0] if destinations else None
+    if destination:
         if len(destinations) > 1 or destination.website_id != site.pk:
             holders = [(d.website.name, d.text_id) for d in destinations]
             msg = f"Destination file is shared or belongs to another website: {holders}"
@@ -791,7 +792,9 @@ def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = Non
                 "Not renaming file due to dependencies in existing content: "
                 + str(dependencies)
             )
-        _check_overwrite_filename(obj, destination, filename)
+
+    _check_rename_filename(obj, destination, filename)
+    if destination:
         if settings.CONTENT_SYNC_BACKEND and commit_user is None:
             msg = "--user is required for overwrites with Git sync enabled."
             raise CommandError(msg)

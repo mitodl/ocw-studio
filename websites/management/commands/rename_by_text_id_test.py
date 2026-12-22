@@ -95,10 +95,15 @@ def test_invalid_user_is_rejected_without_overwrite(overwrite):
 
 
 @pytest.mark.parametrize(
+    "new_filename", ["new.pdf", "new.txt"], ids=["overwrite", "rename"]
+)
+@pytest.mark.parametrize(
     ("deleted", "state"), [(False, "in use"), (True, "awaiting deletion")]
 )
-def test_overwrite_rejects_filename_held_by_another_resource(overwrite, deleted, state):
-    """Reject a filename clash before the deletion reaches Git."""
+def test_rename_rejects_filename_held_by_another_resource(
+    overwrite, deleted, state, new_filename
+):
+    """Reject a filename clash with or without an overwrite."""
     source, destination, backend = overwrite
     holder = WebsiteContentFactory.create(
         website=source.website,
@@ -114,7 +119,7 @@ def test_overwrite_rejects_filename_held_by_another_resource(overwrite, deleted,
         call_command(
             "rename_by_text_id",
             text_id=source.text_id,
-            new_filename="new.pdf",
+            new_filename=new_filename,
             user=UserFactory.create().email,
         )
 
