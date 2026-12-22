@@ -1566,7 +1566,9 @@ def test_update_websites_in_root_website(mocker, settings):
     for site in published_sites:
         WebsiteContentFactory.create(website=site, type="sitemetadata")
         unrelated_content.append(
-            WebsiteContentFactory.create(website=site, type="page")
+            WebsiteContentFactory.create(
+                website=site, type="page", filename=site.short_id
+            )
         )
     call_command("update_websites_in_root_website", user=commit_user.email)
 
@@ -1576,7 +1578,7 @@ def test_update_websites_in_root_website(mocker, settings):
     assert website_content.count() == 4
     assert all(listing.content_sync_state.is_synced for listing in website_content)
     assert WebsiteContent.objects.filter(
-        id__in=[content.id for content in unrelated_content]
+        id__in=[content.id for content in unrelated_content], type="page"
     ).count() == len(unrelated_content)
     org.get_repo.assert_called_once_with(root_website.short_id)
     repo.create_git_commit.assert_called_once()

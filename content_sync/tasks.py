@@ -662,13 +662,11 @@ def update_websites_in_root_website(
         sites = sites.exclude(name=settings.ROOT_WEBSITE_NAME)
         content_filter = Q(website=root_website, type=CONTENT_TYPE_WEBSITE)
         listing_filter = content_filter & Q(dirpath=WEBSITE_LISTING_DIRPATH)
-        listings = WebsiteContent.bulk_objects
         if website_short_ids is not None:
             sites = sites.filter(short_id__in=website_short_ids)
             # Scope by every selected site, including those no longer publishable
             listing_filter &= Q(filename__in=website_short_ids)
             content_filter = listing_filter
-            listings = listings.filter(listing_filter)
 
         # Remove the root website's listings for sites that are no longer publishable.
         # Test sites are never publishable, so their listings are kept.
@@ -689,6 +687,7 @@ def update_websites_in_root_website(
             "is_page_content",
             "metadata",
         ]
+        listings = WebsiteContent.bulk_objects.filter(listing_filter)
         with listings.bulk_update_or_create_context(
             fields, match_field="filename", batch_size=100
         ) as bulk_update:
