@@ -1,7 +1,7 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # hadolint global ignore=DL3008
 
-FROM mitodl/ol-python-base:3.14 AS base
+FROM mitodl/ol-python-base:3.14@sha256:34c01eab24722dfb6bf99901b9946e3f8a7e9aeec73302d6172e59adc921d975 AS base
 LABEL maintainer="ODL DevOps <mitx-devops@mit.edu>"
 
 # App-specific apt extras; common-core packages (git, curl, libjpeg-dev,
@@ -37,7 +37,7 @@ RUN --mount=type=cache,target=/opt/uv-cache,uid=1000,gid=1000 \
     uv sync --frozen --no-install-project
 
 # ─── Node / frontend asset build ─────────────────────────────────────────────
-FROM node:24-slim AS node_builder
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node_builder
 WORKDIR /src
 ENV NODE_ENV=production
 # The packages, installed before any source so a source edit reuses them.
