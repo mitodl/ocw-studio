@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.15.1] - 2026-12-15
+
+### Changes
+
+- **Add user attribution to root listing updates and site unpublishing** (#3402) by 1553279+pt2302@users.noreply.github.com
+- **fix: stop adding the course slug as a youtube tag** (#3398) by 71461724+umar8hassan@users.noreply.github.com
+- **Add user attribution to sync_gdrive_files** (#3401) by 1553279+pt2302@users.noreply.github.com
+- **Add user attribution to remove_uuid_from_filenames** (#3400) by 1553279+pt2302@users.noreply.github.com
+- **Add user attribution to external URL and S3 key repair mgmt commands** (#3397) by 1553279+pt2302@users.noreply.github.com
+- **Add user attribution to batch repair management commands** (#3395) by 1553279+pt2302@users.noreply.github.com
+
 ## [2026.12.8.1] - 2026-12-08
 
 ### Changes
