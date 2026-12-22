@@ -1,5 +1,6 @@
 """Content sync task tests"""
 
+import json
 import os
 from datetime import timedelta
 from types import SimpleNamespace
@@ -1565,7 +1566,9 @@ def test_update_websites_in_root_website(mocker, settings):
     for site in published_sites:
         WebsiteContentFactory.create(website=site, type="sitemetadata")
         unrelated_content.append(
-            WebsiteContentFactory.create(website=site, type="page")
+            WebsiteContentFactory.create(
+                website=site, type="page", filename=site.short_id
+            )
         )
     call_command("update_websites_in_root_website", user=commit_user.email)
 
@@ -1575,7 +1578,7 @@ def test_update_websites_in_root_website(mocker, settings):
     assert website_content.count() == 4
     assert all(listing.content_sync_state.is_synced for listing in website_content)
     assert WebsiteContent.objects.filter(
-        id__in=[content.id for content in unrelated_content]
+        id__in=[content.id for content in unrelated_content], type="page"
     ).count() == len(unrelated_content)
     org.get_repo.assert_called_once_with(root_website.short_id)
     repo.create_git_commit.assert_called_once()
@@ -1585,6 +1588,108 @@ def test_update_websites_in_root_website(mocker, settings):
             "name": commit_user.name,
             "email": commit_user.email,
         }
+
+
+def _root_listing(root, filename):
+    """Create a listing in the root website's listing directory."""
+    return WebsiteContentFactory.create(
+        website=root, type="website", dirpath=WEBSITE_LISTING_DIRPATH, filename=filename
+    )
+
+
+def test_update_websites_in_root_website_filters_listings(api_mock, settings, capsys):
+    """Only create, update, and sync listings selected by name or short ID."""
+    root = WebsiteFactory.create(name=settings.ROOT_WEBSITE_NAME)
+    commit_user = UserFactory.create()
+    sites = WebsiteFactory.create_batch(4, published=True)
+    new, existing, excluded, other = sites
+    for site in sites:
+        WebsiteContentFactory.create(website=site, type="sitemetadata")
+    current = _root_listing(root, existing.short_id)
+    untouched = _root_listing(root, excluded.short_id)
+    page = WebsiteContentFactory.create(
+        website=other, type="page", filename=new.short_id
+    )
+    state = untouched.content_sync_state
+    state.current_checksum = "unchanged"
+    state.save()
+
+    call_command(
+        "update_websites_in_root_website",
+        "--filter",
+        f"{new.name}, {existing.short_id}, {excluded.name}",
+        "--exclude",
+        excluded.short_id,
+        user=commit_user.email,
+    )
+
+    current.refresh_from_db()
+    assert current.title == existing.title
+    assert current.content_sync_state.current_checksum == current.calculate_checksum()
+    created = root.websitecontent_set.get(filename=new.short_id)
+    assert set(root.websitecontent_set.all()) == {created, current, untouched}
+    assert WebsiteContent.objects.get(pk=untouched.pk).title == untouched.title
+    state.refresh_from_db()
+    assert state.current_checksum == "unchanged"
+    assert WebsiteContent.objects.get(pk=page.pk).website == other
+    sync = api_mock.get_sync_backend.return_value.sync_all_content_to_backend
+    assert set(sync.call_args.kwargs["query_set"]) == {created, current}
+    assert sync.call_args.kwargs["commit_user"] == commit_user
+    assert "Websites matching the filters: 2" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", ["--filter-json", "--exclude"])
+def test_update_websites_in_root_website_filters_stale_listings(
+    api_mock, settings, tmp_path, option
+):
+    """Only remove and sync selected stale listings, even with no publishable sites."""
+    root = WebsiteFactory.create(name=settings.ROOT_WEBSITE_NAME)
+    selected, other = WebsiteFactory.create_batch(
+        2, unpublish_status=PUBLISH_STATUS_SUCCEEDED
+    )
+    stale = _root_listing(root, selected.short_id)
+    untouched = _root_listing(root, other.short_id)
+    orphan = _root_listing(root, "orphan")
+    _root_listing(root, "pending-deletion").delete()
+    value = other.name
+    if option == "--filter-json":
+        path = tmp_path / "sites.json"
+        path.write_text(json.dumps([selected.name]))
+        value = str(path)
+
+    call_command(
+        "update_websites_in_root_website", option, value, user=root.owner.email
+    )
+
+    assert set(root.websitecontent_set.all()) == {untouched, orphan}
+    assert WebsiteContent.deleted_objects.filter(pk=stale.pk).exists()
+    sync = api_mock.get_sync_backend.return_value.sync_all_content_to_backend
+    assert set(sync.call_args.kwargs["query_set"]) == {stale}
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [("--filter", "missing"), ("--filter", ""), ("--filter-json", "[]")],
+)
+def test_update_websites_in_root_website_no_matches(
+    api_mock, settings, tmp_path, option, value
+):
+    """Empty or unmatched filters must never trigger a full rebuild."""
+    root = WebsiteFactory.create(name=settings.ROOT_WEBSITE_NAME)
+    site = WebsiteFactory.create(published=True)
+    WebsiteContentFactory.create(website=site, type="sitemetadata")
+    listing = _root_listing(root, "orphan")
+    if option == "--filter-json":
+        path = tmp_path / "empty.json"
+        path.write_text(value)
+        value = str(path)
+
+    call_command(
+        "update_websites_in_root_website", option, value, user=root.owner.email
+    )
+
+    assert list(root.websitecontent_set.all()) == [listing]
+    api_mock.get_sync_backend.assert_not_called()
 
 
 @pytest.mark.parametrize("user", [None, "unknown@example.com", "inactive@example.com"])
