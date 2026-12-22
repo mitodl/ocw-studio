@@ -14,6 +14,7 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture
 def overwrite(settings, mocker):
     """Set up a rename that replaces an unused resource."""
+    settings.AWS_STORAGE_BUCKET_NAME = "test-bucket"
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
     mocker.patch("gdrive_sync.api.get_boto3_resource")
     backend = mocker.patch("gdrive_sync.api.get_sync_backend")
