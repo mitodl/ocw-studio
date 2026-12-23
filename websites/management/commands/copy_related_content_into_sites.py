@@ -7,14 +7,19 @@ referenced item inside the site, keeping the text_id. Optionally record each
 item's position in the list in a field on the copy, so the order survives
 once the list itself is gone.
 
+Each item the site now has its own copy of is then taken out of the list. The
+list would otherwise still count as a reference to that item, and to its
+copies on every other site. An item that could not be copied stays in it.
+
 Safe to re-run: an item the site already has is left alone, apart from
 filling in a missing order value and restoring a copy that was removed. A new
-copy is owned by the site's owner. The site metadata is not changed.
+copy is owned by the site's owner.
 """  # noqa: INP001
 
 from django.db import transaction
 
 from main.management.commands.filter import WebsiteFilterCommand
+from websites.api import sync_website_content_references
 from websites.constants import CONTENT_TYPE_METADATA
 from websites.models import Website, WebsiteContent
 from websites.shared_content import (
@@ -49,6 +54,52 @@ def _newest_copy(website, shared, content_type, text_id):
     )
 
 
+def _lock_site(website_id):
+    """
+    Read a site again, locked.
+
+    Saving content writes its site's whole row. The sites are loaded when the
+    run begins, so one of those would put back a title or a publish status
+    that has changed since.
+    """
+    return Website.objects.select_for_update(no_key=True).get(pk=website_id)
+
+
+def _listed_ids(sitemetadata, field) -> list[str]:
+    """Return the text_ids in a relation field of a site's metadata"""
+    value = ((sitemetadata.metadata if sitemetadata else None) or {}).get(field)
+    text_ids = value.get("content") if isinstance(value, dict) else None
+    if isinstance(text_ids, str):
+        text_ids = [text_ids]
+    return list(text_ids or [])
+
+
+def _clear_copied(website, field, copied) -> int:
+    """
+    Take the items a site has its own copy of out of its list.
+
+    Returns how many were taken out.
+    """
+    with transaction.atomic():
+        sitemetadata = (
+            WebsiteContent.objects.select_for_update()
+            .filter(website=website, type=CONTENT_TYPE_METADATA)
+            .first()
+        )
+        listed = _listed_ids(sitemetadata, field)
+        remaining = [text_id for text_id in listed if text_id not in copied]
+        if len(remaining) == len(listed):
+            return 0
+        sitemetadata.website = _lock_site(website.pk)
+        sitemetadata.metadata = {
+            **sitemetadata.metadata,
+            field: {**sitemetadata.metadata[field], "content": remaining},
+        }
+        sitemetadata.save()
+        sync_website_content_references(sitemetadata)
+    return len(listed) - len(remaining)
+
+
 def _update_existing(current, newest, shared, order, dry_run) -> str:
     """Fill in a missing order on a site's own copy, and restore a removed one"""
     metadata = current.metadata or {}
@@ -59,6 +110,7 @@ def _update_existing(current, newest, shared, order, dry_run) -> str:
         return "unchanged"
     if dry_run:
         return "updated"
+    current.website = _lock_site(current.website_id)
     if restore:
         current.undelete()
     if restore and newest is not None:
@@ -147,7 +199,7 @@ class Command(WebsiteFilterCommand):
                 website_pk=website.pk,
             )
             WebsiteContent.objects.create(
-                website=website,
+                website=_lock_site(website.pk),
                 type=content_type,
                 text_id=text_id,
                 owner=website.owner,
@@ -179,7 +231,7 @@ class Command(WebsiteFilterCommand):
                 "starter"
             )
         )
-        created = updated = missing = conflicts = skipped_sites = 0
+        created = updated = missing = conflicts = skipped_sites = cleared = 0
         changed_sites = []
         for website in websites.iterator():
             site_config = (
@@ -194,15 +246,13 @@ class Command(WebsiteFilterCommand):
             sitemetadata = WebsiteContent.objects.filter(
                 website=website, type=CONTENT_TYPE_METADATA
             ).first()
-            value = ((sitemetadata.metadata if sitemetadata else None) or {}).get(field)
-            text_ids = value.get("content") if isinstance(value, dict) else None
-            if isinstance(text_ids, str):
-                text_ids = [text_ids]
+            # A repeated reference is copied once.
+            text_ids = list(dict.fromkeys(_listed_ids(sitemetadata, field)))
             if not text_ids:
                 continue
-            text_ids = list(dict.fromkeys(text_ids))  # a repeated reference
             shared = get_shared_config(website, content_type)
             site_changed = False
+            copied = set()
             for position, text_id in enumerate(text_ids, start=1):
                 source = sources.get(text_id)
                 if source is None:
@@ -220,6 +270,12 @@ class Command(WebsiteFilterCommand):
                 updated += outcome == "updated"
                 conflicts += outcome == "conflict"
                 site_changed = site_changed or outcome in ("created", "updated")
+                if outcome != "conflict":
+                    copied.add(text_id)
+            if copied and not dry_run:
+                removed = _clear_copied(website, field, copied)
+                cleared += removed
+                site_changed = site_changed or removed > 0
             if site_changed:
                 changed_sites.append(website)
 
@@ -232,6 +288,7 @@ class Command(WebsiteFilterCommand):
             f"{'Would create' if dry_run else 'Created'} {created}, "
             f"{'would update' if dry_run else 'updated'} {updated} "
             f"(order filled in, or a removed copy restored), "
+            f"{cleared} references taken out of the '{field}' lists, "
             f"{missing} references not found on the source, "
             f"{conflicts} skipped because the site uses that id for other content, "
             f"{len(changed_sites)} sites changed, "

@@ -22,6 +22,7 @@ from websites.shared_content import (
     search_shared_content,
     tokenize,
 )
+from websites.views import _get_derived_website_content_data
 
 pytestmark = pytest.mark.django_db
 
@@ -898,3 +899,78 @@ def test_only_shared_content_is_saved_in_a_transaction(  # noqa: PLR0913, PLR091
     finally:
         post_save.disconnect(record, sender=WebsiteContent)
     assert seen == [in_transaction, in_transaction]
+
+
+def _people_backfill(source, website):
+    call_command(
+        "copy_related_content_into_sites",
+        "--field",
+        "people",
+        "--type",
+        PERSON_TYPE,
+        "--source",
+        source.name,
+        "--order-field",
+        "order",
+        "--filter",
+        website.name,
+    )
+
+
+def test_copy_related_content_keeps_a_site_change_made_during_the_run(sites, mocker):
+    """A site that changes after the run began is not written back as it was"""
+    source = WebsiteFactory.create(name="people-source", published=True)
+    _person(source)
+    WebsiteContentFactory.create(
+        website=sites[0],
+        type="sitemetadata",
+        metadata={"people": {"content": [PERSON_ID], "website": source.name}},
+    )
+
+    def rename(**kwargs):
+        Website.objects.filter(pk=sites[0].pk).update(title="Renamed")
+        return _get_derived_website_content_data(**kwargs)
+
+    mocker.patch(
+        "websites.management.commands.copy_related_content_into_sites"
+        "._get_derived_website_content_data",
+        side_effect=rename,
+    )
+    _people_backfill(source, sites[0])
+    assert WebsiteContent.objects.filter(website=sites[0], type=PERSON_TYPE).exists()
+    sites[0].refresh_from_db()
+    assert sites[0].title == "Renamed"
+    assert sites[0].has_unpublished_live
+
+
+def test_copy_related_content_takes_what_it_copied_out_of_the_list(sites):
+    """
+    The list keeps only what could not be copied, and stops counting as a
+    reference to the copies on other sites
+    """
+    source = WebsiteFactory.create(name="people-source", published=True)
+    _person(source)
+    elsewhere = _person(sites[1])
+    sitemetadata = WebsiteContentFactory.create(
+        website=sites[0],
+        type="sitemetadata",
+        metadata={
+            "people": {"content": [PERSON_ID, "missing"], "website": source.name}
+        },
+    )
+    sitemetadata.referenced_by.set([elsewhere])
+
+    _people_backfill(source, sites[0])
+    sitemetadata.refresh_from_db()
+    assert sitemetadata.metadata["people"] == {
+        "content": ["missing"],
+        "website": source.name,
+    }
+    assert not elsewhere.referencing_content.exists()
+
+    # A copy removed afterwards is no longer referenced, so it stays removed.
+    WebsiteContent.objects.get(website=sites[0], text_id=PERSON_ID).delete()
+    _people_backfill(source, sites[0])
+    assert not WebsiteContent.objects.filter(
+        website=sites[0], type=PERSON_TYPE
+    ).exists()
