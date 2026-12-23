@@ -660,13 +660,15 @@ def update_websites_in_root_website(
         sites = get_publishable_sites(is_offline=True)
         # Exclude the root website
         sites = sites.exclude(name=settings.ROOT_WEBSITE_NAME)
-        content_filter = Q(website=root_website, type=CONTENT_TYPE_WEBSITE)
-        listing_filter = content_filter & Q(dirpath=WEBSITE_LISTING_DIRPATH)
+        listing_filter = Q(
+            website=root_website,
+            type=CONTENT_TYPE_WEBSITE,
+            dirpath=WEBSITE_LISTING_DIRPATH,
+        )
         if website_short_ids is not None:
             sites = sites.filter(short_id__in=website_short_ids)
             # Scope by every selected site, including those no longer publishable
             listing_filter &= Q(filename__in=website_short_ids)
-            content_filter = listing_filter
 
         # Remove the root website's listings for sites that are no longer publishable.
         # Test sites are never publishable, so their listings are kept.
@@ -686,6 +688,7 @@ def update_websites_in_root_website(
             "filename",
             "is_page_content",
             "metadata",
+            "deleted",
         ]
         listings = WebsiteContent.bulk_objects.filter(listing_filter)
         with listings.bulk_update_or_create_context(
@@ -712,7 +715,7 @@ def update_websites_in_root_website(
                     )
                 )
 
-        website_content = WebsiteContent.objects.filter(content_filter)
+        website_content = WebsiteContent.objects.filter(listing_filter)
         with ContentSyncState.objects.bulk_update_or_create_context(
             ["content", "current_checksum"], match_field="content", batch_size=100
         ) as bulk_update:
@@ -725,7 +728,7 @@ def update_websites_in_root_website(
         backend = api.get_sync_backend(website=root_website)
         # Include the soft-deleted listings, so the sync removes them from git
         backend.sync_all_content_to_backend(
-            query_set=WebsiteContent.all_objects.filter(content_filter),
+            query_set=WebsiteContent.all_objects.filter(listing_filter),
             commit_user=commit_user,
         )
 
