@@ -3,6 +3,7 @@
 import pytest
 from django.core.management import call_command
 from django.db import connection
+from django.db.models.signals import post_save
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
@@ -846,3 +847,54 @@ def test_copy_related_content_refreshes_a_restored_copy(sites):
     assert restored.title == "Ada Lovelace"
     assert restored.metadata["order"] == "7"
     assert restored.updated_by == editor
+
+
+@pytest.mark.parametrize(
+    ("content_type", "in_transaction"), [(PERSON_TYPE, True), ("page", False)]
+)
+def test_only_shared_content_is_saved_in_a_transaction(  # noqa: PLR0913, PLR0917
+    sites, drf_client, global_admin_user, mocker, content_type, in_transaction
+):
+    """
+    Content that is not shared is saved outside a transaction, on create and edit
+
+    What a save sets off (a task, a call to another service) then sees the
+    saved row, and its failure does not undo the edit.
+    """
+    mocker.patch("websites.shared_content.update_website_backend")
+    mocker.patch("websites.serializers.update_website_backend")
+    # The test itself runs in a transaction, so one opened by the save shows
+    # up as a savepoint inside it.
+    outside = len(connection.savepoint_ids)
+    seen = []
+
+    def record(**kwargs):
+        seen.append(len(connection.savepoint_ids) > outside)
+
+    post_save.connect(record, sender=WebsiteContent)
+    drf_client.force_login(global_admin_user)
+    try:
+        resp = drf_client.post(
+            reverse(
+                "websites_content_api-list",
+                kwargs={"parent_lookup_website": sites[0].name},
+            ),
+            data={"type": content_type, "title": "New", "metadata": {}},
+            format="json",
+        )
+        assert resp.status_code == 201
+        resp = drf_client.patch(
+            reverse(
+                "websites_content_api-detail",
+                kwargs={
+                    "parent_lookup_website": sites[0].name,
+                    "text_id": resp.data["text_id"],
+                },
+            ),
+            data={"metadata": {"first_name": "Ada"}},
+            format="json",
+        )
+        assert resp.status_code == 200
+    finally:
+        post_save.disconnect(record, sender=WebsiteContent)
+    assert seen == [in_transaction, in_transaction]

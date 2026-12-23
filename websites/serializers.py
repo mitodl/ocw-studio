@@ -6,6 +6,7 @@ import html
 import logging
 import re
 from collections import defaultdict
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -48,6 +49,7 @@ from websites.content_order import get_order_field, last_position, strip_positio
 from websites.models import Website, WebsiteContent, WebsiteStarter
 from websites.permissions import is_global_admin, is_site_admin
 from websites.shared_content import (
+    get_shared_config,
     lock_shared_copies,
     propagate_shared_content,
     queue_backend_sync,
@@ -755,9 +757,13 @@ class WebsiteContentDetailSerializer(
         # before any is written, and the edit and its copies on other sites
         # are written in one transaction, so two concurrent edits of the same
         # thing run one after the other and the copies cannot end up
-        # disagreeing.
-        with transaction.atomic():
-            if lock_shared_copies(instance):
+        # disagreeing. Other content is saved without a transaction, so what
+        # its save sets off (tasks, calls to other services) sees the edit
+        # and cannot undo it.
+        is_shared = bool(get_shared_config(instance.website, instance.type))
+        with transaction.atomic() if is_shared else nullcontext():
+            if is_shared:
+                lock_shared_copies(instance)
                 # Pick up an edit made on another site while this one waited.
                 instance.refresh_from_db(
                     fields=["title", "markdown", "metadata", "updated_on"]
@@ -966,13 +972,16 @@ class WebsiteContentCreateSerializer(
         )
         content_type = validated_data.get("type")
         order_field = get_order_field(website, content_type)
-        with transaction.atomic():
-            if order_field:
-                # New content goes to the end of an ordered list.
-                validated_data["metadata"] = {
-                    **(validated_data.get("metadata") or {}),
-                    **last_position(website, content_type, order_field),
-                }
+        if order_field:
+            # New content goes to the end of an ordered list.
+            validated_data["metadata"] = {
+                **(validated_data.get("metadata") or {}),
+                **last_position(website, content_type, order_field),
+            }
+        # Only shared content needs a transaction, for the lock that the
+        # check below takes. See the note in the detail serializer's update.
+        is_shared = bool(get_shared_config(website, content_type))
+        with transaction.atomic() if is_shared else nullcontext():
             if text_id and shared_text_id_in_use(website, content_type, text_id):
                 # The same text_id on two sites means the same thing, so a
                 # copy has to be made from the existing one, not typed in.
