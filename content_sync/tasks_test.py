@@ -27,6 +27,7 @@ from content_sync.backends.github import GithubBackend
 from content_sync.backends.gitlab import GitlabBackend
 from content_sync.constants import VERSION_DRAFT, VERSION_LIVE, WEBSITE_LISTING_DIRPATH
 from content_sync.factories import ContentSyncStateFactory
+from content_sync.models import ContentSyncState
 from content_sync.pipelines.base import (
     BaseThemeAssetsPipeline,
     BaseUnpublishedSiteRemovalPipeline,
@@ -1636,6 +1637,68 @@ def test_update_websites_in_root_website_filters_listings(api_mock, settings, ca
     assert set(sync.call_args.kwargs["query_set"]) == {created, current}
     assert sync.call_args.kwargs["commit_user"] == commit_user
     assert "Websites matching the filters: 2" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("soft_deleted", [False, True])
+def test_update_websites_in_root_website_ignores_filename_collisions(
+    api_mock, settings, soft_deleted
+):
+    """Skip unrelated content and pending deletions that share a listing's filename."""
+    root = WebsiteFactory.create(name=settings.ROOT_WEBSITE_NAME)
+    site = WebsiteFactory.create(published=True)
+    WebsiteContentFactory.create(website=site, type="sitemetadata")
+    unrelated = [
+        WebsiteContentFactory.create(
+            website=website,
+            type=content_type,
+            dirpath=dirpath,
+            filename=site.short_id,
+            is_page_content=True,
+        )
+        for website, content_type, dirpath in (
+            (root, "page", "content/pages"),
+            (root, "website", "content/archive"),
+            (site, "website", WEBSITE_LISTING_DIRPATH),
+        )
+    ]
+    rows = WebsiteContent.all_objects.filter(pk__in=[item.pk for item in unrelated])
+    if soft_deleted:
+        rows.delete()
+    states = ContentSyncState.objects.filter(content__in=rows)
+    states.update(current_checksum="unchanged")
+    before = list(rows.order_by("pk").values())
+
+    tasks.update_websites_in_root_website()
+
+    assert list(rows.order_by("pk").values()) == before
+    assert states.filter(current_checksum="unchanged").count() == len(unrelated)
+    listing = root.websitecontent_set.get(dirpath=WEBSITE_LISTING_DIRPATH)
+    assert (listing.type, listing.filename) == ("website", site.short_id)
+    sync = api_mock.get_sync_backend.return_value.sync_all_content_to_backend
+    assert list(sync.call_args.kwargs["query_set"]) == [listing]
+
+
+def test_update_websites_in_root_website_restores_deleted_listing(api_mock, settings):
+    """Restore a publishable site's soft-deleted listing instead of duplicating it."""
+    root = WebsiteFactory.create(name=settings.ROOT_WEBSITE_NAME)
+    commit_user = UserFactory.create()
+    site = WebsiteFactory.create(published=True)
+    WebsiteContentFactory.create(website=site, type="sitemetadata")
+    deleted = _root_listing(root, site.short_id)
+    deleted.delete()
+
+    tasks.update_websites_in_root_website(
+        commit_user_id=commit_user.pk, website_short_ids=[site.short_id]
+    )
+
+    listing = WebsiteContent.all_objects.get(website=root)
+    assert listing.pk == deleted.pk
+    assert listing.deleted is None
+    assert listing.title == site.title
+    assert listing.content_sync_state.current_checksum == listing.calculate_checksum()
+    sync = api_mock.get_sync_backend.return_value.sync_all_content_to_backend
+    assert list(sync.call_args.kwargs["query_set"]) == [listing]
+    assert sync.call_args.kwargs["commit_user"] == commit_user
 
 
 @pytest.mark.parametrize("option", ["--filter-json", "--exclude"])
