@@ -13,6 +13,14 @@ content_item:
   folder: str(required=False)
   files: list(include('inner_content_item'), required=False)
   slug: str(required=False)
+  shared: include('shared_content', required=False)
+  order_field: str(required=False)
+---
+shared_content:
+  starters: list(str())
+  published_only: bool(required=False)
+  match_fields: list(str(), required=False)
+  ignore_words: list(str(), required=False)
 ---
 inner_content_item:
   name: str()

@@ -18,7 +18,7 @@ from content_sync.backends.base import BaseSyncBackend
 from content_sync.constants import GIT_DATA_FILEPATH
 from content_sync.decorators import check_sync_state
 from content_sync.serializers import deserialize_file_to_website_content
-from content_sync.utils import get_destination_filepath
+from content_sync.utils import finish_content_delete, get_destination_filepath
 
 if TYPE_CHECKING:
     from github.Commit import Commit
@@ -158,7 +158,8 @@ class GithubBackend(BaseSyncBackend):
         """
         content = sync_state.content
         commit = self.api.delete_content_file(content)
-        content.delete(force_policy=HARD_DELETE)
+        # Keeps the content if it was restored while its file was being removed.
+        finish_content_delete(content.pk)
         return commit
 
     def create_content_in_db(self, data: ContentFile) -> WebsiteContent:

@@ -18,13 +18,12 @@ from gitlab.exceptions import (
     GitlabMRClosedError,
     GitlabUpdateError,
 )
-from safedelete.models import HARD_DELETE
 
 from content_sync.constants import GIT_DATA_FILEPATH
 from content_sync.decorators import retry_on_failure
 from content_sync.models import ContentSyncState
 from content_sync.serializers import serialize_content_to_file
-from content_sync.utils import get_destination_filepath
+from content_sync.utils import finish_content_delete, get_destination_filepath
 from main import features
 from users.models import User
 from websites.models import Website, WebsiteContent, WebsiteContentQuerySet
@@ -499,11 +498,12 @@ class GitlabApiWrapper:
             if sync_state is None:
                 continue
             if sync_result.deleted:
-                sync_state.content.delete(force_policy=HARD_DELETE)
-            else:
-                sync_state.data = {GIT_DATA_FILEPATH: sync_result.filepath}
-                sync_state.synced_checksum = sync_result.checksum
-                to_update.append(sync_state)
+                # Keeps the content if it was restored during this sync.
+                finish_content_delete(sync_state.content_id)
+                continue
+            sync_state.data = {GIT_DATA_FILEPATH: sync_result.filepath}
+            sync_state.synced_checksum = sync_result.checksum
+            to_update.append(sync_state)
         if to_update:
             ContentSyncState.objects.bulk_update(to_update, ["data", "synced_checksum"])
         return True

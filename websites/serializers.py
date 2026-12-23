@@ -6,6 +6,7 @@ import html
 import logging
 import re
 from collections import defaultdict
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -44,8 +45,16 @@ from websites.constants import (
     PUBLISH_STATUS_NOT_STARTED,
     RESOURCE_TYPE_VIDEO,
 )
+from websites.content_order import get_order_field, last_position, strip_position
 from websites.models import Website, WebsiteContent, WebsiteStarter
 from websites.permissions import is_global_admin, is_site_admin
+from websites.shared_content import (
+    get_shared_config,
+    lock_shared_copies,
+    propagate_shared_content,
+    queue_backend_sync,
+    shared_text_id_in_use,
+)
 from websites.site_config_api import SiteConfig
 from websites.utils import permissions_group_name_for_role
 
@@ -743,18 +752,59 @@ class WebsiteContentDetailSerializer(
             validated_data["metadata"]["file_type"] = detect_mime_type(
                 validated_data["file"]
             )
-        existing_metadata = instance.metadata if instance.metadata else {}
-        if "metadata" in validated_data:
-            merged_metadata = {**existing_metadata, **validated_data["metadata"]}
-            validated_data["metadata"] = merged_metadata
-        instance = super().update(
-            instance, {"updated_by": self.user_from_request(), **validated_data}
-        )
+        user = self.user_from_request()
+        # A shared content type keeps one copy per site. Every copy is locked
+        # before any is written, and the edit and its copies on other sites
+        # are written in one transaction, so two concurrent edits of the same
+        # thing run one after the other and the copies cannot end up
+        # disagreeing. Other content is saved without a transaction, so what
+        # its save sets off (tasks, calls to other services) sees the edit
+        # and cannot undo it.
+        is_shared = bool(get_shared_config(instance.website, instance.type))
+        with transaction.atomic() if is_shared else nullcontext():
+            if is_shared:
+                lock_shared_copies(instance)
+                # Pick up an edit made on another site while this one waited.
+                instance.refresh_from_db(
+                    fields=["title", "markdown", "metadata", "updated_on"]
+                )
+                self._refuse_stale_edit(instance)
+            if "metadata" in validated_data:
+                # A position in an ordered list is set by reordering the
+                # list, so one that an edit form sends is not used.
+                validated_data["metadata"] = {
+                    **(instance.metadata or {}),
+                    **strip_position(
+                        validated_data["metadata"],
+                        get_order_field(instance.website, instance.type),
+                    ),
+                }
+            instance = super().update(instance, {"updated_by": user, **validated_data})
+            queue_backend_sync(propagate_shared_content(instance, user))
         update_website_backend(instance.website)
         # Sync the metadata title and website title if appropriate
         if instance.type == CONTENT_TYPE_METADATA:
             sync_website_title(instance)
         return instance
+
+    def _refuse_stale_edit(self, instance):
+        """
+        Refuse an edit made from a form that was opened before the last change.
+
+        The form sends every field, so saving an old one would put old values
+        back on every site. A request that does not say when it was loaded is
+        not checked.
+        """
+        loaded = (getattr(self, "initial_data", None) or {}).get("updated_on")
+        if not loaded:
+            return
+        loaded_on = serializers.DateTimeField().to_internal_value(loaded)
+        if loaded_on != instance.updated_on:
+            message = (
+                "This was changed after you opened it, here or on another site. "
+                "Reload the page and make your change again."
+            )
+            raise serializers.ValidationError([message])
 
     def get_url_path(self, instance):
         """Get the parent website url path"""
@@ -916,15 +966,37 @@ class WebsiteContentCreateSerializer(
                 validated_data["file"]
             )
 
-        instance = super().create(
-            {
-                "website_id": self.context["website_id"],
-                "owner": user,
-                "updated_by": user,
-                **validated_data,
-                **added_context_data,
-            }
+        text_id = added_context_data.get("text_id") or validated_data.get("text_id")
+        website = Website.objects.select_related("starter").get(
+            pk=self.context["website_id"]
         )
+        content_type = validated_data.get("type")
+        order_field = get_order_field(website, content_type)
+        if order_field:
+            # New content goes to the end of an ordered list.
+            validated_data["metadata"] = {
+                **(validated_data.get("metadata") or {}),
+                **last_position(website, content_type, order_field),
+            }
+        # Only shared content needs a transaction, for the lock that the
+        # check below takes. See the note in the detail serializer's update.
+        is_shared = bool(get_shared_config(website, content_type))
+        with transaction.atomic() if is_shared else nullcontext():
+            if text_id and shared_text_id_in_use(website, content_type, text_id):
+                # The same text_id on two sites means the same thing, so a
+                # copy has to be made from the existing one, not typed in.
+                raise serializers.ValidationError(
+                    {"text_id": "Another site already has content with this id."}
+                )
+            instance = super().create(
+                {
+                    "website_id": self.context["website_id"],
+                    "owner": user,
+                    "updated_by": user,
+                    **validated_data,
+                    **added_context_data,
+                }
+            )
         update_website_backend(instance.website)
         if instance.type == CONTENT_TYPE_METADATA:
             sync_website_title(instance)

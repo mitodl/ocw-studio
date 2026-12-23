@@ -31,6 +31,10 @@ export interface ListItemProps {
   children?: React.ReactNode
   titleAdornment?: React.ReactNode
   menuOptions?: MenuOption[]
+  /** Shown at the left of the row, before the title (e.g. a drag handle) */
+  leading?: React.ReactNode
+  itemRef?: React.Ref<HTMLLIElement>
+  style?: React.CSSProperties
 }
 
 /**
@@ -50,6 +54,9 @@ export function StudioListItem(props: ListItemProps): JSX.Element {
     children,
     titleAdornment,
     menuOptions,
+    leading,
+    itemRef,
+    style,
   } = props
 
   const [menuOpen, setMenuOpen] = useState(false)
@@ -81,9 +88,12 @@ export function StudioListItem(props: ListItemProps): JSX.Element {
         "hover-pointer": Boolean(onClick),
       })}
       onClick={onClick}
+      ref={itemRef}
+      style={style}
     >
       <Card>
         <div className="d-flex flex-row align-items-center justify-content-between">
+          {leading}
           <div className="d-flex flex-column flex-grow-1">
             <div className="d-flex flex-row align-items-center">
               {to ? (

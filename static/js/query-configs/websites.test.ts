@@ -11,9 +11,10 @@ describe("contentListingKey", () => {
       resourcetype: "4",
       pageContent: true,
       published: true,
+      limit: 5,
     }
     expect(contentListingKey(contentListingParams)).toBe(
-      '["0","2","3",true,1,"4",true]',
+      '["0","2","3",true,1,"4",true,5]',
     )
   })
 })

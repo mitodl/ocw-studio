@@ -275,6 +275,8 @@ describe("SiteContent", () => {
           metadata: {
             description: values.description,
           },
+          // the version the form was loaded with, so a stale save is refused
+          updated_on: content.updated_on,
         },
         headers: { "X-CSRFTOKEN": "" },
         credentials: undefined,

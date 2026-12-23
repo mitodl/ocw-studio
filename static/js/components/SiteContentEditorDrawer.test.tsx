@@ -83,6 +83,23 @@ jest.mock("./SiteContentEditor", () => ({
   },
 }))
 
+interface CapturedSearchProps {
+  websiteName: string
+  contentType: string
+  onCopied: (content: { text_id: string }) => void
+  onSelectionChange: (selected: boolean) => void
+}
+
+let capturedSearchProps: CapturedSearchProps | null = null
+
+jest.mock("./SharedContentSearch", () => ({
+  __esModule: true,
+  default: (props: CapturedSearchProps) => {
+    capturedSearchProps = props
+    return <div data-testid="shared-content-search">Mock Search</div>
+  },
+}))
+
 describe("SiteContentEditorDrawer", () => {
   let helper: IntegrationTestHelper,
     website: Website,
@@ -92,6 +109,7 @@ describe("SiteContentEditorDrawer", () => {
 
   beforeEach(() => {
     capturedEditorProps = null
+    capturedSearchProps = null
     helper = new IntegrationTestHelper()
     website = makeWebsiteDetail()
     configItem = makeRepeatableConfigItem("resource")
@@ -260,5 +278,60 @@ describe("SiteContentEditorDrawer", () => {
     expect(capturedEditorProps!.fetchWebsiteContentListing).toBe(
       fetchWebsiteContentListing,
     )
+  })
+
+  describe("shared content search", () => {
+    beforeEach(() => {
+      configItem.shared = { starters: ["course"] }
+    })
+
+    it("is not shown for a collection that is not shared", async () => {
+      delete configItem.shared
+      await renderComponent()
+      expect(screen.queryByTestId("shared-content-search")).toBeNull()
+    })
+
+    it("is shown above the form when adding", async () => {
+      await renderComponent()
+      expect(screen.getByTestId("shared-content-search")).toBeInTheDocument()
+      expect(capturedSearchProps!.websiteName).toBe(website.name)
+      expect(capturedSearchProps!.contentType).toBe(configItem.name)
+    })
+
+    it("is not shown when editing", async () => {
+      useParams.mockReturnValue({ uuid: contentItem.text_id })
+      await renderComponent()
+      expect(screen.queryByTestId("shared-content-search")).toBeNull()
+    })
+
+    it("turns the form off while an existing item is chosen", async () => {
+      await renderComponent()
+      const fieldset = document.querySelector("fieldset")!
+      expect(fieldset).toBeEnabled()
+      act(() => capturedSearchProps!.onSelectionChange(true))
+      expect(fieldset).toBeDisabled()
+      act(() => capturedSearchProps!.onSelectionChange(false))
+      expect(fieldset).toBeEnabled()
+    })
+
+    it("refreshes the listing and goes back to it after a copy", async () => {
+      const { history } = await renderComponent()
+      act(() => capturedSearchProps!.onCopied({ text_id: "copied-id" }))
+      expect(fetchWebsiteContentListing).toHaveBeenCalled()
+      expect(history.location.pathname).toBe(
+        `/sites/${website.name}/type/${configItem.name}/`,
+      )
+    })
+
+    it("does not ask about unsaved changes when a copy is made", async () => {
+      const { history } = await renderComponent()
+      window.mockConfirm.mockReturnValue(false)
+      act(() => capturedEditorProps!.setDirty(true))
+      act(() => capturedSearchProps!.onCopied({ text_id: "copied-id" }))
+      expect(window.mockConfirm).not.toHaveBeenCalled()
+      expect(history.location.pathname).toBe(
+        `/sites/${website.name}/type/${configItem.name}/`,
+      )
+    })
   })
 })

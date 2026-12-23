@@ -75,7 +75,7 @@ export default function SiteContentEditor(
   )
 
   let isPending = false,
-    content = null
+    content: WebsiteContent | null = null
   if (props.content) {
     content = props.content
   }
@@ -123,6 +123,16 @@ export default function SiteContentEditor(
     // use the config item "name" value as the text_id.
     if (editorState.adding() && isSingletonCollectionItem(configItem)) {
       payload["text_id"] = configItem.name
+    }
+
+    // Say which version of the content this form was loaded with, so the
+    // server can refuse to save over a change made since then.
+    if (editorState.editing() && content?.updated_on) {
+      if (payload instanceof FormData) {
+        payload.append("updated_on", content.updated_on)
+      } else {
+        payload["updated_on"] = content.updated_on
+      }
     }
 
     const response = editorState.editing()

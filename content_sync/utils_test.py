@@ -5,6 +5,8 @@ import re
 
 import pytest
 from botocore.exceptions import ClientError
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from moto import mock_aws
 
 from content_sync.constants import (
@@ -20,6 +22,7 @@ from content_sync.constants import (
     VERSION_DRAFT,
     VERSION_LIVE,
 )
+from content_sync.models import ContentSyncState
 from content_sync.pipelines.definitions.concourse.remove_unpublished_sites import (
     UnpublishedSiteRemovalPipelineDefinition,
 )
@@ -39,6 +42,7 @@ from content_sync.test_constants import (
 )
 from content_sync.utils import (
     check_matching_tags,
+    finish_content_delete,
     get_cli_endpoint_url,
     get_common_pipeline_vars,
     get_destination_filepath,
@@ -61,6 +65,7 @@ from websites.factories import (
     WebsiteFactory,
     WebsiteStarterFactory,
 )
+from websites.models import WebsiteContent
 from websites.site_config_api import ConfigItem, SiteConfig
 
 pytestmark = pytest.mark.django_db
@@ -591,3 +596,34 @@ def test_get_hugo_tag_regex(  # noqa: PLR0913, PLR0917
 def test_hugo_tag_regexes(regex, tag, matches):
     """Release tags match the RC pattern and only production/ tags match the production one"""
     assert bool(re.search(regex, tag)) is matches
+
+
+@pytest.mark.django_db
+def test_finish_content_delete_removes_deleted_content():
+    """Content that is still deleted is removed for good"""
+    content = WebsiteContentFactory.create()
+    content.delete()
+    assert finish_content_delete(content.pk) is True
+    assert not WebsiteContent.all_objects.filter(pk=content.pk).exists()
+    # Already gone: nothing to do, and nothing to keep.
+    assert finish_content_delete(content.pk) is True
+
+
+@pytest.mark.django_db
+def test_finish_content_delete_keeps_restored_content():
+    """Content restored while its file was being removed is kept"""
+    content = WebsiteContentFactory.create()
+    content.delete()
+    content.undelete()
+    ContentSyncState.objects.update_or_create(
+        content=content,
+        defaults={"synced_checksum": "abc", "data": {"filepath": "content/a.md"}},
+    )
+    with CaptureQueriesContext(connection) as queries:
+        assert finish_content_delete(content.pk) is False
+    assert WebsiteContent.objects.filter(pk=content.pk).exists()
+    # The next sync has to write the file back.
+    sync_state = ContentSyncState.objects.get(content=content)
+    assert sync_state.synced_checksum is None
+    assert sync_state.data is None
+    assert any("FOR UPDATE" in query["sql"] for query in queries.captured_queries)

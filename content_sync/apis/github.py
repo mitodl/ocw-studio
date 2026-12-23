@@ -25,14 +25,17 @@ from github import (
     InputGitTreeElement,
 )
 from github.InputGitAuthor import InputGitAuthor
-from safedelete.models import HARD_DELETE
 from yamale import YamaleError
 
 from content_sync.constants import GIT_DATA_FILEPATH
 from content_sync.decorators import retry_on_failure
 from content_sync.models import ContentSyncState
 from content_sync.serializers import serialize_content_to_file
-from content_sync.utils import get_destination_filepath, get_hugo_tag_regex
+from content_sync.utils import (
+    finish_content_delete,
+    get_destination_filepath,
+    get_hugo_tag_regex,
+)
 from main import features
 from users.models import User
 from websites.api import get_valid_new_slug
@@ -503,11 +506,12 @@ class GithubApiWrapper:
         for sync_result in synced_results:
             sync_state = ContentSyncState.objects.get(id=sync_result.sync_id)
             if sync_result.deleted:
-                sync_state.content.delete(force_policy=HARD_DELETE)
-            else:
-                sync_state.data = {GIT_DATA_FILEPATH: sync_result.filepath}
-                sync_state.synced_checksum = sync_result.checksum
-                sync_state.save()
+                # Keeps the content if it was restored during this sync.
+                finish_content_delete(sync_state.content_id)
+                continue
+            sync_state.data = {GIT_DATA_FILEPATH: sync_result.filepath}
+            sync_state.synced_checksum = sync_result.checksum
+            sync_state.save()
 
         return commit
 

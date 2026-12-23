@@ -7,6 +7,7 @@ import os
 from django.conf import settings
 from django.contrib.auth.models import Group
 from django.contrib.postgres.search import SearchQuery, SearchVector
+from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, F, OuterRef, Prefetch, Q, Value, When
 from django.utils.functional import cached_property
 from django.utils.text import slugify
@@ -60,6 +61,12 @@ from websites.constants import (
     RESOURCE_TYPE_VIDEO,
     WebsiteStarterStatus,
 )
+from websites.content_order import (
+    get_order_field,
+    in_author_order,
+    last_position,
+    reorder_content,
+)
 from websites.deletion_utils import (
     delete_related_captions_and_transcript,
     delete_resource,
@@ -89,6 +96,14 @@ from websites.serializers import (
     WebsiteUnpublishSerializer,
     WebsiteUrlSerializer,
     WebsiteWriteSerializer,
+)
+from websites.shared_content import (
+    apply_shared_values,
+    find_shared_source,
+    get_shared_config,
+    lock_shared_text_id,
+    search_shared_content,
+    shared_values,
 )
 from websites.site_config_api import SiteConfig
 from websites.utils import (
@@ -756,6 +771,15 @@ class WebsiteContentViewSet(
             queryset = queryset.filter(
                 is_page_content=(_parse_bool(self.request.query_params["page_content"]))
             )
+        if self.action == "list" and len(types) == 1:
+            website = (
+                Website.objects.filter(name=parent_lookup_website)
+                .select_related("starter")
+                .first()
+            )
+            order_field = website and get_order_field(website, types[0])
+            if order_field:
+                return in_author_order(queryset, order_field)
         return queryset.order_by("-updated_on", "-id")
 
     def get_serializer_class(self):
@@ -849,6 +873,126 @@ class WebsiteContentViewSet(
         instance = serializer.save(updated_by=self.request.user)
         sync_website_content_references(instance)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=["get"], url_path="shared")
+    def shared(self, request, **kwargs):  # noqa: ARG002
+        """
+        Search other sites for content of a shared type that could be copied
+        into this one. Query params: type, q.
+        """
+        website = get_object_or_404(
+            Website.objects.select_related("starter"),
+            name=self.kwargs.get("parent_lookup_website"),
+        )
+        results = search_shared_content(
+            website,
+            request.query_params.get("type", ""),
+            request.query_params.get("q", ""),
+        )
+        return Response({"results": results})
+
+    @action(detail=False, methods=["post"], url_path="copy_shared")
+    def copy_shared(self, request, **kwargs):  # noqa: ARG002
+        """
+        Copy a shared piece of content from another site into this one,
+        keeping its text_id. Body: type, text_id.
+        """
+        website = get_object_or_404(
+            Website.objects.select_related("starter"),
+            name=self.kwargs.get("parent_lookup_website"),
+        )
+        content_type = request.data.get("type")
+        text_id = request.data.get("text_id")
+        shared = get_shared_config(website, content_type)
+        if not shared or not text_id:
+            raise ValidationError({"text_id": "No shared content with this id."})
+        try:
+            with transaction.atomic():
+                # Lock the copies before reading one, so an edit made on
+                # another site at the same moment is either read here or
+                # waits and then reaches the new copy.
+                lock_shared_text_id(shared, content_type, text_id)
+                source = find_shared_source(website, content_type, text_id)
+                if source is None:
+                    raise ValidationError(
+                        {"text_id": "No shared content with this id."}
+                    )
+                values = shared_values(source, shared)
+                instance = self._copy_shared_into(
+                    website, content_type, text_id, values
+                )
+        except IntegrityError as exc:
+            # Copied in by another request at the same moment.
+            raise ValidationError(
+                {"text_id": "This site already has this content."}
+            ) from exc
+        update_website_backend(website)
+        serializer = WebsiteContentDetailSerializer(
+            instance, context=self.get_serializer_context()
+        )
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=["post"], url_path="reorder")
+    def reorder(self, request, **kwargs):  # noqa: ARG002
+        """
+        Put this site's content of one type in the order given: a list of
+        every text_id of that type, first to last.
+        """
+        website = get_object_or_404(
+            Website.objects.select_related("starter"),
+            name=self.kwargs.get("parent_lookup_website"),
+        )
+        text_ids = request.data.get("text_ids")
+        if not isinstance(text_ids, list) or not all(
+            isinstance(text_id, str) for text_id in text_ids
+        ):
+            raise ValidationError({"text_ids": "A list of ids is required."})
+        reorder_content(website, request.data.get("type"), text_ids)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def _copy_shared_into(self, website, content_type, text_id, values):
+        """Create this site's copy of shared content, or restore a removed one"""
+        shared = get_shared_config(website, content_type)
+        order_field = get_order_field(website, content_type)
+        # A copy goes to the end of the site's list, when the list is ordered.
+        position = (
+            last_position(website, content_type, order_field) if order_field else {}
+        )
+        # Locked, so a sync that is finishing the removal of this copy either
+        # completes first (and a new copy is made) or waits and keeps it.
+        existing = (
+            WebsiteContent.all_objects.select_for_update()
+            .filter(website=website, text_id=text_id)
+            .first()
+        )
+        if existing is not None and (
+            existing.deleted is None or existing.type != content_type
+        ):
+            raise ValidationError({"text_id": "This site already has this content."})
+        if existing is not None:
+            # Removed from this site earlier (a soft delete): bring it back,
+            # keeping the values that belong to this site.
+            existing.undelete()
+            apply_shared_values(existing, values, shared)
+            existing.metadata = {**existing.metadata, **position}
+            existing.updated_by = self.request.user
+            existing.save()
+            return existing
+        values = {**values, "metadata": {**values["metadata"], **position}}
+        derived = _get_derived_website_content_data(
+            request_data={"type": content_type, "text_id": text_id, **values},
+            site_config=SiteConfig(website.starter.config),
+            website_pk=website.pk,
+        )
+        return WebsiteContent.objects.create(
+            website=website,
+            type=content_type,
+            text_id=text_id,
+            owner=self.request.user,
+            updated_by=self.request.user,
+            **values,
+            **derived,
+        )
 
     def perform_update(self, serializer):
         """

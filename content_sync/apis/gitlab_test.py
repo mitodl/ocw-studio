@@ -110,6 +110,45 @@ def test_upsert_content_files_for_user_chunked_commits(
         )
 
 
+def test_upsert_content_files_deleted_then_restored(mocker, gitlab_api_wrapper):
+    """Content restored while its delete is being committed is not hard-deleted"""
+    kept, removed = WebsiteContentFactory.create_batch(
+        2, website=gitlab_api_wrapper.website
+    )
+    for content in (kept, removed):
+        sync_state = content.content_sync_state
+        sync_state.synced_checksum = content.calculate_checksum()
+        sync_state.data = {GIT_DATA_FILEPATH: fake_destination_filepath(content)}
+        sync_state.save()
+        content.delete()
+
+    mocker.patch(
+        "content_sync.apis.gitlab.get_destination_filepath",
+        side_effect=fake_destination_filepath,
+    )
+    mocker.patch(
+        "content_sync.apis.gitlab.serialize_content_to_file",
+        return_value="serialized-content",
+    )
+
+    def restore(*args, **kwargs):
+        WebsiteContent.all_objects.get(id=kept.id).undelete()
+        return "commit"
+
+    commit_actions = mocker.patch.object(
+        gitlab_api_wrapper, "commit_actions", side_effect=restore
+    )
+    gitlab_api_wrapper.upsert_content_files()
+
+    actions = commit_actions.call_args.args[0]
+    assert sorted(action["action"] for action in actions) == ["delete", "delete"]
+    assert not WebsiteContent.all_objects.filter(id=removed.id).exists()
+    restored = WebsiteContent.objects.get(id=kept.id)
+    assert restored.content_sync_state.synced_checksum is None
+    assert restored.content_sync_state.data is None
+    assert restored.content_sync_state.is_synced is False
+
+
 def test_upsert_content_files_for_user_defaults_to_single_commit(
     mocker,
     gitlab_api_wrapper,

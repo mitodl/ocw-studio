@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react"
+import { flushSync } from "react-dom"
 import { useHistory, useParams } from "react-router-dom"
 
 import { useWebsite } from "../context/Website"
@@ -12,6 +13,7 @@ import BasicModal from "./BasicModal"
 import { singular } from "pluralize"
 import { createModalState } from "../types/modal_state"
 import SiteContentEditor from "./SiteContentEditor"
+import SharedContentSearch from "./SharedContentSearch"
 import { siteContentListingUrl } from "../lib/urls"
 
 interface Props {
@@ -71,6 +73,18 @@ export default function SiteContentEditorDrawer(
 
   const labelSingular = configItem.label_singular ?? singular(configItem.label)
 
+  const [sharedSelected, setSharedSelected] = useState(false)
+
+  // After copying shared content from another site, refresh the listing and
+  // go back to it, as saving the form does.
+  const onSharedContentCopied = useCallback(() => {
+    fetchWebsiteContentListing && fetchWebsiteContentListing()
+    // Anything typed into the form before an existing item was chosen is
+    // not being saved, so leaving it should not ask about unsaved changes.
+    flushSync(() => setDirty(false))
+    closeDrawer()
+  }, [fetchWebsiteContentListing, closeDrawer])
+
   const modalTitle = `${
     drawerState.editing() ? "Edit" : "Add"
   } ${labelSingular}`
@@ -91,14 +105,30 @@ export default function SiteContentEditorDrawer(
         {() =>
           drawerState.open() ? (
             <div className="m-2">
-              <SiteContentEditor
-                loadContent={true}
-                configItem={configItem}
-                editorState={drawerState}
-                dismiss={closeDrawer}
-                fetchWebsiteContentListing={fetchWebsiteContentListing}
-                setDirty={setDirty}
-              />
+              {configItem.shared && drawerState.adding() ? (
+                <SharedContentSearch
+                  websiteName={website.name}
+                  contentType={configItem.name}
+                  labelSingular={labelSingular}
+                  onCopied={onSharedContentCopied}
+                  onSelectionChange={setSharedSelected}
+                />
+              ) : null}
+              {/* Off while an existing item is chosen to be copied in */}
+              <fieldset
+                className="border-0 p-0 m-0"
+                style={{ minWidth: 0 }}
+                disabled={sharedSelected}
+              >
+                <SiteContentEditor
+                  loadContent={true}
+                  configItem={configItem}
+                  editorState={drawerState}
+                  dismiss={closeDrawer}
+                  fetchWebsiteContentListing={fetchWebsiteContentListing}
+                  setDirty={setDirty}
+                />
+              </fieldset>
             </div>
           ) : null
         }
