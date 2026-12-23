@@ -196,7 +196,6 @@ def test_transcript_job(mocker, video_status, callback_key, drf_client, settings
 def test_youtube_token_initial_get(mocker, admin_client):
     """User should be redirected to an authentication url"""
     mock_redirect = mocker.patch("videos.views.redirect", return_value=HttpResponse())
-    mocker.patch("rest_framework.views.isinstance", return_value=True)
     admin_client.get(reverse("yt_tokens"), follow=True)
     mock_redirect.assert_called_once()
 
