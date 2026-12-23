@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.23.1] - 2026-12-23
+
+### Changes
+
+- **Restore soft-deleted root listings and scope Git sync** (#3427) by 1553279+pt2302@users.noreply.github.com
+- **Add user attribution to rename_by_text_id** (#3423) by 1553279+pt2302@users.noreply.github.com
+- **Fix ignored site filters in update_websites_in_root_website** (#3422) by 1553279+pt2302@users.noreply.github.com
+- **Pin dependencies** (#2967) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency prek to v0.6.1** (#3418) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency posthog-js to v1.467.1** (#3417) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency pygithub to v2.11.0** (#3420) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency boto3 to v1.44.23** (#3414) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency django-guardian to v3.5.3** (#3415) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency pytest-env to v1.11.0** (#3419) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update pre-commit hook astral-sh/ruff-pre-commit to v0.17.7** (#3413) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update dependency astral-sh/uv to v0.13.15** (#3412) by 29139614+renovate[bot]@users.noreply.github.com
+- **Update actions/setup-node action to v7.2.0** (#3416) by 29139614+renovate[bot]@users.noreply.github.com
+- **Prevent GDrive sync from overwriting/deleting renamed files** (#3411) by 1553279+pt2302@users.noreply.github.com
+- **fix(deps): update dependency django to v5.2.20 [security]** (#3403) by 29139614+renovate[bot]@users.noreply.github.com
+- **Add user attribution to mass publish** (#3407) by 1553279+pt2302@users.noreply.github.com
+- **Fix link checks marking unchanged sites as having changes** (#3408) by 1553279+pt2302@users.noreply.github.com
+- **fix: run the weekly broken link check on a crontab** (#3404) by 71461724+umar8hassan@users.noreply.github.com
+- **Fix filename collision handling in rename_by_text_id** (#3405) by 1553279+pt2302@users.noreply.github.com
+
 ## [2026.12.15.1] - 2026-12-15
 
 ### Changes
