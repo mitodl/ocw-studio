@@ -236,6 +236,27 @@ describe("SelectField", () => {
     })
   })
 
+  it("announces getOptionLabel's text for the focused option, while formatOptionLabel sets what is shown", async () => {
+    const user = userEvent.setup()
+    renderSelect({
+      options: [{ label: "System Safety", value: "16.63j" }],
+      getOptionLabel: (option: Option) => `${option.label}, 16.63J`,
+      formatOptionLabel: (option: Option) => option.label,
+    })
+
+    await user.click(screen.getByRole("textbox"))
+    await user.keyboard("{ArrowDown}")
+
+    // the menu shows only what formatOptionLabel renders...
+    expect(await screen.findByText("System Safety")).toBeInTheDocument()
+    // ...while screen readers hear the fuller getOptionLabel text
+    await waitFor(() => {
+      expect(
+        screen.getByText(/option System Safety, 16\.63J focused/),
+      ).toBeInTheDocument()
+    })
+  })
+
   describe("not multiple choice", () => {
     it("renders a select widget with initial value", async () => {
       const value = "one"
