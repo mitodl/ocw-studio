@@ -89,6 +89,14 @@ def test_bucket_defaults(settings, s3_requests, storage):
     assert S3Bucket().client.meta.endpoint_url == "https://s3.example.test"
 
 
+@pytest.mark.parametrize(("name", "setting"), [(None, None), ("", "storage-bucket")])
+def test_bucket_without_a_name(settings, name, setting):
+    """An unset setting or an empty name should fail, not use another bucket"""
+    settings.AWS_STORAGE_BUCKET_NAME = setting
+    with pytest.raises(ValueError, match="bucket name"):
+        S3Bucket(name)
+
+
 @pytest.mark.parametrize("body", [SMALL, LARGE], ids=["small", "large"])
 def test_copy(storage, body):
     """A copy should be public and keep the file's content, type and disposition"""

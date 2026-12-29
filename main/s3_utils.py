@@ -41,7 +41,10 @@ class S3Bucket:
 
     def __init__(self, name: str | None = None, client=None):
         """Use the storage bucket and a new client unless given others"""
-        self.name = name or settings.AWS_STORAGE_BUCKET_NAME
+        self.name = settings.AWS_STORAGE_BUCKET_NAME if name is None else name
+        if not self.name:
+            msg = "The S3 bucket name is not set."
+            raise ValueError(msg)
         self.client = client or get_boto3_client("s3")
 
     def copy(self, source_key: str, dest_key: str) -> None:
