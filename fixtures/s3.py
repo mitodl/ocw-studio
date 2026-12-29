@@ -45,7 +45,7 @@ class S3Requests:
     def copies(self):
         """The (source key, destination key) of every copy, in order"""
         return [
-            (_source_key(params["CopySource"]), params["Key"])
+            (source_key(params["CopySource"]), params["Key"])
             for params in self.calls("CopyObject")
         ]
 
@@ -61,7 +61,7 @@ class S3Requests:
         return keys
 
 
-def _source_key(copy_source):
+def source_key(copy_source):
     """Return the key of a CopySource, which is a dict or a 'bucket/key' string"""
     if isinstance(copy_source, dict):
         return copy_source["Key"]

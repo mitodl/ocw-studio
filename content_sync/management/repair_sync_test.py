@@ -865,7 +865,7 @@ def test_markdown_cleanup_syncs_only_new_gallery_references_on_the_same_site(
 
 @pytest.mark.parametrize("mode", ["sync", "dry-run", "skip-sync", "no-backend"])
 def test_fix_file_urls_syncs_only_saved_paths(  # noqa: PLR0913, PLR0917
-    mode, sync_task, commit_user, mocker, tmp_path, settings
+    mode, sync_task, commit_user, storage, tmp_path, settings
 ):
     """Report every candidate, syncing only verified paths saved in commit mode."""
     website = WebsiteFactory.create()
@@ -879,13 +879,8 @@ def test_fix_file_urls_syncs_only_saved_paths(  # noqa: PLR0913, PLR0917
         website=website, type=CONTENT_TYPE_RESOURCE, file="courses/missing.pdf"
     )
     WebsiteContentFactory.create(type=CONTENT_TYPE_RESOURCE, file="courses/found.pdf")
-    bucket = mocker.patch(
-        "websites.management.commands.fix_file_urls.get_boto3_resource"
-    ).return_value.Bucket.return_value
     new_path = f"courses/{website.name}/found.pdf"
-    bucket.objects.filter.side_effect = lambda *, Prefix: (
-        [new_path] if Prefix == new_path else []
-    )
+    storage.put(new_path)
     if mode == "no-backend":
         settings.CONTENT_SYNC_BACKEND = ""
     commit = mode != "dry-run"
@@ -923,12 +918,33 @@ def test_fix_file_urls_syncs_only_saved_paths(  # noqa: PLR0913, PLR0917
         sync_task.assert_not_called()
 
 
+def test_fix_file_urls_with_a_longer_named_copy(sync_task, storage):
+    """A file next to one whose name starts with its name counts as missing."""
+    content = WebsiteContentFactory.create(
+        type=CONTENT_TYPE_RESOURCE, file="courses/found.pdf"
+    )
+    new_path = f"courses/{content.website.name}/found.pdf"
+    storage.put(new_path)
+    storage.put(f"{new_path}.bak")
+
+    _run_repair(
+        "fix_file_urls",
+        prefix="courses",
+        filter=content.website.name,
+        commit=True,
+        skip_sync=True,
+    )
+
+    content.refresh_from_db()
+    assert content.file.name == "courses/found.pdf"
+
+
 @pytest.mark.parametrize(
     ("field", "pending_edit"),
     [("video_captions_resources", False), ("video_transcript_resources", True)],
 )
-def test_fix_file_urls_syncs_videos_with_changed_published_paths(
-    field, pending_edit, sync_task, commit_user, mocker
+def test_fix_file_urls_syncs_videos_with_changed_published_paths(  # noqa: PLR0913, PLR0917
+    field, pending_edit, sync_task, commit_user, mocker, storage
 ):
     """Only linked videos in the same site need their front matter regenerated."""
     site = WebsiteFactory.create(name="test-course", url_path="courses/test-course")
@@ -967,10 +983,7 @@ def test_fix_file_urls_syncs_videos_with_changed_published_paths(
     _mark_synced(other_site_video)
     config = SiteConfig(site.starter.config)
     assert "/courses/lecture.pdf" in serialize_content_to_file(config, video)
-    bucket = mocker.patch(
-        "websites.management.commands.fix_file_urls.get_boto3_resource"
-    ).return_value.Bucket.return_value
-    bucket.objects.filter.return_value = ["courses/test-course/lecture.pdf"]
+    storage.put("courses/test-course/lecture.pdf")
 
     options = {
         "prefix": "courses",

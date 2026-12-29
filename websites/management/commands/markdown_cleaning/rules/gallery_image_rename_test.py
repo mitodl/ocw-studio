@@ -1,5 +1,4 @@
 import pytest
-from botocore.exceptions import ClientError
 
 from websites.factories import WebsiteContentFactory, WebsiteFactory
 from websites.management.commands.markdown_cleaning.cleaner import (
@@ -18,17 +17,10 @@ UUID_PREFIX = IMAGE_UUID.replace("-", "")
 
 
 @pytest.fixture
-def mock_s3(mocker):
-    """Mock the S3 client used to confirm a renamed object really exists."""
-    return mocker.patch(
-        "websites.management.commands.markdown_cleaning.rules"
-        ".gallery_image_rename.get_boto3_client"
-    )
-
-
-def missing_key_error():
-    """Build a head_object ClientError for a key that is not in the bucket."""
-    return ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
+def mock_s3(s3_requests):
+    """Answer the check that a renamed object really exists."""
+    s3_requests.on("HeadObject", lambda _: {"ContentLength": 1})
+    return s3_requests
 
 
 def get_markdown_cleaner():
@@ -153,7 +145,7 @@ def test_only_matches_within_same_website(mock_s3):
     assert gallery.markdown == original_markdown
 
 
-def test_leaves_href_unchanged_when_s3_object_missing(mock_s3):
+def test_leaves_href_unchanged_when_s3_object_missing(mock_s3, caplog):
     """DB says the rename happened but the object is not in S3 -- do not rewrite.
 
     Guards against DB/S3 drift: rewriting here would point the gallery at a key
@@ -163,7 +155,7 @@ def test_leaves_href_unchanged_when_s3_object_missing(mock_s3):
     WebsiteContentFactory.create(
         website=website, file=f"sites/{website.name}/photo.jpg"
     )
-    mock_s3.return_value.head_object.side_effect = missing_key_error()
+    mock_s3.refuse("HeadObject", code="404")
     original_markdown = f'{{{{< image-gallery-item href="{UUID_PREFIX}_photo.jpg" text="a caption" >}}}}'
     gallery = WebsiteContentFactory.create(website=website, markdown=original_markdown)
 
@@ -171,15 +163,21 @@ def test_leaves_href_unchanged_when_s3_object_missing(mock_s3):
     cleaner.update_website_content(gallery)
 
     assert gallery.markdown == original_markdown
+    assert "could not confirm S3 object" in caplog.text
 
 
-def test_leaves_href_unchanged_when_s3_check_errors(mock_s3):
+def test_leaves_href_unchanged_when_s3_check_errors(mock_s3, caplog):
     """An S3 lookup that fails for any other reason is treated as unconfirmed."""
     website = WebsiteFactory.create()
     WebsiteContentFactory.create(
         website=website, file=f"sites/{website.name}/photo.jpg"
     )
-    mock_s3.return_value.head_object.side_effect = OSError("connection reset")
+
+    def lose_connection(_):
+        msg = "connection reset"
+        raise OSError(msg)
+
+    mock_s3.on("HeadObject", lose_connection)
     original_markdown = f'{{{{< image-gallery-item href="{UUID_PREFIX}_photo.jpg" text="a caption" >}}}}'
     gallery = WebsiteContentFactory.create(website=website, markdown=original_markdown)
 
@@ -187,6 +185,7 @@ def test_leaves_href_unchanged_when_s3_check_errors(mock_s3):
     cleaner.update_website_content(gallery)
 
     assert gallery.markdown == original_markdown
+    assert "could not confirm S3 object" in caplog.text
 
 
 def test_s3_check_strips_leading_slash_from_key(settings, mock_s3):
@@ -203,10 +202,12 @@ def test_s3_check_strips_leading_slash_from_key(settings, mock_s3):
     cleaner = get_markdown_cleaner()
     cleaner.update_website_content(gallery)
 
-    mock_s3.return_value.head_object.assert_called_once_with(
-        Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-        Key=f"courses/{website.name}/photo.jpg",
-    )
+    assert mock_s3.calls("HeadObject") == [
+        {
+            "Bucket": settings.AWS_STORAGE_BUCKET_NAME,
+            "Key": f"courses/{website.name}/photo.jpg",
+        }
+    ]
     assert (
         gallery.markdown
         == '{{< image-gallery-item href="photo.jpg" text="a caption" >}}'
@@ -227,7 +228,7 @@ def test_s3_existence_check_is_cached_across_pages(mock_s3):
     cleaner.update_website_content(gallery_one)
     cleaner.update_website_content(gallery_two)
 
-    assert mock_s3.return_value.head_object.call_count == 1
+    assert len(mock_s3.calls("HeadObject")) == 1
 
 
 def test_no_s3_lookup_when_db_check_already_fails(mock_s3):
@@ -244,7 +245,7 @@ def test_no_s3_lookup_when_db_check_already_fails(mock_s3):
     cleaner = get_markdown_cleaner()
     cleaner.update_website_content(gallery)
 
-    mock_s3.return_value.head_object.assert_not_called()
+    assert mock_s3.log == []
 
 
 def gallery_item(uuid=IMAGE_UUID, href=f"{UUID_PREFIX}_photo.jpg"):
@@ -302,7 +303,7 @@ def test_uuid_resolution_still_confirms_s3(mock_s3):
     WebsiteContentFactory.create(
         website=website, text_id=IMAGE_UUID, file=f"sites/{website.name}/photo.jpg"
     )
-    mock_s3.return_value.head_object.side_effect = missing_key_error()
+    mock_s3.refuse("HeadObject", code="404")
     markdown = gallery_item()
     gallery = WebsiteContentFactory.create(website=website, markdown=markdown)
 
@@ -506,7 +507,7 @@ def test_known_uuid_is_not_second_guessed_by_basename(mock_s3):
     WebsiteContentFactory.create(
         website=website, file=f"sites/{website.name}/photo.jpg"
     )
-    mock_s3.return_value.head_object.side_effect = missing_key_error()
+    mock_s3.refuse("HeadObject", code="404")
     markdown = gallery_item()
     gallery = WebsiteContentFactory.create(website=website, markdown=markdown)
 

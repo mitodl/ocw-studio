@@ -4,13 +4,11 @@ import importlib
 from io import StringIO
 
 import pytest
+from botocore.exceptions import ClientError
 from django.core.management import call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from moto import mock_aws
 
-from main.s3_utils import get_boto3_resource
-from videos.conftest import MOCK_BUCKET_NAME, setup_s3
 from websites.constants import CONTENT_FILENAME_MAX_LEN, CONTENT_TITLE_MAX_LEN
 from websites.factories import (
     WebsiteContentFactory,
@@ -26,15 +24,6 @@ class TransientS3Error(Exception):
     """Simulates a transient S3 failure (e.g. throttling) mid-run."""
 
 
-@pytest.fixture
-def mock_s3(settings):
-    """Provide a moto-backed S3 bucket, matching the repo's setup_s3 convention."""
-    with mock_aws():
-        setup_s3(settings)
-        settings.AWS_STORAGE_BUCKET_NAME = MOCK_BUCKET_NAME
-        yield get_boto3_resource("s3").Bucket(MOCK_BUCKET_NAME)
-
-
 def _run(**kwargs):
     """Invoke the command, returning captured stdout."""
     out = StringIO()
@@ -42,7 +31,7 @@ def _run(**kwargs):
     return out.getvalue()
 
 
-def test_removes_empty_string_leftovers(mock_s3):
+def test_removes_empty_string_leftovers(storage):
     """Empty-string _file values are removed with no resource created."""
     video = WebsiteContentFactory.create(
         filename="lecture1_mp4",
@@ -65,11 +54,11 @@ def test_removes_empty_string_leftovers(mock_s3):
     assert "video_transcript_resources" not in vf
 
 
-def test_creates_resource_for_existing_s3_object(mock_s3):
+def test_creates_resource_for_existing_s3_object(storage):
     """A real orphan path with an existing S3 object gets a new resource created."""
     website = WebsiteFactory.create()
     caption_key = f"courses/{website.name}/1AbCdEf_transcript.webvtt"
-    mock_s3.put_object(Key=caption_key, Body=b"WEBVTT")
+    storage.put(caption_key, b"WEBVTT")
 
     video = WebsiteContentFactory.create(
         website=website,
@@ -108,7 +97,7 @@ def test_creates_resource_for_existing_s3_object(mock_s3):
     assert created.metadata["license"] == "default_license_specificed_in_config"
 
 
-def test_created_resource_relation_fields_use_widget_shape(mock_s3, ocw_course_config):
+def test_created_resource_relation_fields_use_widget_shape(storage, ocw_course_config):
     """A resource this command creates is editable in the CMS afterwards.
 
     Its own blank relation fields have to carry the widget's shape, not a
@@ -119,7 +108,7 @@ def test_created_resource_relation_fields_use_widget_shape(mock_s3, ocw_course_c
         starter=WebsiteStarterFactory.create(config=ocw_course_config)
     )
     caption_key = f"courses/{website.name}/1AbCdEf_transcript.webvtt"
-    mock_s3.put_object(Key=caption_key, Body=b"WEBVTT")
+    storage.put(caption_key, b"WEBVTT")
     video = WebsiteContentFactory.create(
         website=website,
         filename="lecture1_mp4",
@@ -144,11 +133,11 @@ def test_created_resource_relation_fields_use_widget_shape(mock_s3, ocw_course_c
         }
 
 
-def test_backfill_names_resource_after_extensionless_video(mock_s3):
+def test_backfill_names_resource_after_extensionless_video(storage):
     """A video name with no extension names the created resource after the full name"""
     website = WebsiteFactory.create()
     caption_key = f"courses/{website.name}/1AbCdEf_transcript.vtt"
-    mock_s3.put_object(Key=caption_key, Body=b"WEBVTT")
+    storage.put(caption_key, b"WEBVTT")
 
     video = WebsiteContentFactory.create(
         website=website,
@@ -168,7 +157,7 @@ def test_backfill_names_resource_after_extensionless_video(mock_s3):
     assert created.filename == "mitesd_932s06_lec03_captions_vtt"
 
 
-def test_converts_url_path_relative_orphan_to_storage_key(mock_s3):
+def test_converts_url_path_relative_orphan_to_storage_key(storage):
     """An orphan path stored relative to url_path is looked up via s3_path.
 
     Regression test for hq#12436: the legacy _file path is relative to the
@@ -181,7 +170,7 @@ def test_converts_url_path_relative_orphan_to_storage_key(mock_s3):
     assert website.url_path != website.s3_path  # sanity: factory defaults differ
 
     storage_key = f"{website.s3_path}/1AbCdEf_transcript.webvtt"
-    mock_s3.put_object(Key=storage_key, Body=b"WEBVTT")
+    storage.put(storage_key, b"WEBVTT")
 
     orphan_path = f"/{website.url_path}/1AbCdEf_transcript.webvtt"
     video = WebsiteContentFactory.create(
@@ -208,7 +197,7 @@ def test_converts_url_path_relative_orphan_to_storage_key(mock_s3):
     assert created.metadata["file"] == orphan_path
 
 
-def test_reuses_existing_resource_via_corrected_storage_key(mock_s3):
+def test_reuses_existing_resource_via_corrected_storage_key(storage):
     """An orphan path resolves to an existing resource keyed by s3_path.
 
     Same hq#12436 scenario as above, but the resource already exists (e.g.
@@ -244,11 +233,11 @@ def test_reuses_existing_resource_via_corrected_storage_key(mock_s3):
     assert WebsiteContent.objects.filter(website=website, file=storage_key).count() == 1
 
 
-def test_no_key_swap_when_url_path_unset(mock_s3):
+def test_no_key_swap_when_url_path_unset(storage):
     """No prefix swap is attempted when the website has no url_path set."""
     website = WebsiteFactory.create(url_path=None)
     storage_key = f"{website.s3_path}/1AbCdEf_transcript.webvtt"
-    mock_s3.put_object(Key=storage_key, Body=b"WEBVTT")
+    storage.put(storage_key, b"WEBVTT")
 
     video = WebsiteContentFactory.create(
         website=website,
@@ -270,7 +259,7 @@ def test_no_key_swap_when_url_path_unset(mock_s3):
     assert created.file.name == storage_key
 
 
-def test_no_key_swap_when_starter_is_none(mock_s3):
+def test_no_key_swap_when_starter_is_none(storage):
     """The swap is skipped, not crashed, when the website has no starter.
 
     s3_path can't be computed without a starter's site config, so the raw
@@ -280,7 +269,7 @@ def test_no_key_swap_when_starter_is_none(mock_s3):
     """
     website = WebsiteFactory.create(starter=None, url_path="courses/some-path")
     raw_key = f"{website.url_path}/1AbCdEf_transcript.webvtt"
-    mock_s3.put_object(Key=raw_key, Body=b"WEBVTT")
+    storage.put(raw_key, b"WEBVTT")
 
     video = WebsiteContentFactory.create(
         website=website,
@@ -306,7 +295,7 @@ def test_no_key_swap_when_starter_is_none(mock_s3):
     assert created.metadata["file_size"] == len(b"WEBVTT")
 
 
-def test_no_key_swap_when_url_path_not_a_prefix(mock_s3):
+def test_no_key_swap_when_url_path_not_a_prefix(storage):
     """The swap only applies when url_path is the actual leading prefix.
 
     Regression test: a naive substring replace could corrupt a path where
@@ -318,7 +307,7 @@ def test_no_key_swap_when_url_path_not_a_prefix(mock_s3):
     storage_key = (
         f"{website.s3_path}/backup-of-{website.url_path}-file_transcript.webvtt"
     )
-    mock_s3.put_object(Key=storage_key, Body=b"WEBVTT")
+    storage.put(storage_key, b"WEBVTT")
 
     video = WebsiteContentFactory.create(
         website=website,
@@ -340,7 +329,7 @@ def test_no_key_swap_when_url_path_not_a_prefix(mock_s3):
     assert created.file.name == storage_key
 
 
-def test_skips_missing_s3_object(mock_s3):
+def test_skips_missing_s3_object(storage):
     """A real orphan path whose S3 object no longer exists is left untouched."""
     website = WebsiteFactory.create()
     transcript_path = f"/courses/{website.name}/1Missing_transcript.pdf"
@@ -363,7 +352,26 @@ def test_skips_missing_s3_object(mock_s3):
     assert "Skipping missing S3 object" in output
 
 
-def test_appends_to_existing_resources(mock_s3):
+def test_other_s3_errors_stop_the_run(storage, s3_requests):
+    """A refused lookup says nothing about the file, so it must not count as missing."""
+    path = "/courses/a/lecture1_transcript.pdf"
+    video = WebsiteContentFactory.create(
+        filename="lecture1_mp4",
+        metadata={
+            "resourcetype": "Video",
+            "video_files": {"video_transcript_file": path},
+        },
+    )
+    s3_requests.refuse("HeadObject", code="403")
+
+    with pytest.raises(ClientError):
+        _run()
+
+    video.refresh_from_db()
+    assert video.metadata["video_files"] == {"video_transcript_file": path}
+
+
+def test_appends_to_existing_resources(storage):
     """A backfilled resource is appended to an existing _resources content list."""
     website = WebsiteFactory.create()
     fr_caption = WebsiteContentFactory.create(
@@ -372,7 +380,7 @@ def test_appends_to_existing_resources(mock_s3):
         file=f"courses/{website.name}/lecture1_captions-fr.vtt",
     )
     en_key = f"courses/{website.name}/1EnglishId_transcript.webvtt"
-    mock_s3.put_object(Key=en_key, Body=b"WEBVTT")
+    storage.put(en_key, b"WEBVTT")
 
     video = WebsiteContentFactory.create(
         website=website,
@@ -398,7 +406,7 @@ def test_appends_to_existing_resources(mock_s3):
     assert len(content) == 2
 
 
-def test_appends_to_existing_scalar_string_content(mock_s3):
+def test_appends_to_existing_scalar_string_content(storage):
     """A legacy scalar-string _resources.content value is preserved, not dropped."""
     website = WebsiteFactory.create()
     fr_caption = WebsiteContentFactory.create(
@@ -407,7 +415,7 @@ def test_appends_to_existing_scalar_string_content(mock_s3):
         file=f"courses/{website.name}/lecture1_captions-fr.vtt",
     )
     en_key = f"courses/{website.name}/1EnglishId_transcript.webvtt"
-    mock_s3.put_object(Key=en_key, Body=b"WEBVTT")
+    storage.put(en_key, b"WEBVTT")
 
     video = WebsiteContentFactory.create(
         website=website,
@@ -434,7 +442,7 @@ def test_appends_to_existing_scalar_string_content(mock_s3):
     assert len(content) == 2
 
 
-def test_reuses_existing_resource_for_same_s3_key(mock_s3):
+def test_reuses_existing_resource_for_same_s3_key(storage):
     """An orphan path matching an already-created resource is linked, not duplicated."""
     website = WebsiteFactory.create()
     key = f"courses/{website.name}/1AbCdEf_transcript.webvtt"
@@ -465,7 +473,7 @@ def test_reuses_existing_resource_for_same_s3_key(mock_s3):
     assert WebsiteContent.objects.filter(website=website, file=key).count() == 1
 
 
-def test_reusing_resources_costs_one_query_per_resource(mock_s3):
+def test_reusing_resources_costs_one_query_per_resource(storage):
     """Reusing an existing resource costs one query per resource, not two.
 
     Regression test: the reused-resource lookup has no select_related, so
@@ -501,7 +509,9 @@ def test_reusing_resources_costs_one_query_per_resource(mock_s3):
     assert two_video_queries - one_video_queries == 1
 
 
-def test_partial_progress_persists_on_mid_run_failure(mock_s3, monkeypatch):
+def test_partial_progress_persists_on_mid_run_failure(
+    storage, s3_requests, monkeypatch
+):
     """A crash partway through only loses the current unflushed batch.
 
     Regression test for periodic batch flushing: rows already flushed before
@@ -517,7 +527,7 @@ def test_partial_progress_persists_on_mid_run_failure(mock_s3, monkeypatch):
     videos = []
     for i in range(3):
         key = f"courses/{website.name}/{i}_transcript.webvtt"
-        mock_s3.put_object(Key=key, Body=b"WEBVTT")
+        storage.put(key, b"WEBVTT")
         video = WebsiteContentFactory.create(
             website=website,
             filename=f"lecture{i}_mp4",
@@ -529,17 +539,14 @@ def test_partial_progress_persists_on_mid_run_failure(mock_s3, monkeypatch):
         )
         videos.append(video)
 
-    original_load = cmd_module._load_s3_object  # noqa: SLF001
-    call_count = 0
+    checked = set()
 
-    def _fail_on_third_call(s3, bucket_name, key):
-        nonlocal call_count
-        call_count += 1
-        if call_count == 3:
+    def _fail_on_third_file(params):
+        checked.add(params["Key"])
+        if len(checked) == 3:
             raise TransientS3Error
-        return original_load(s3, bucket_name, key)
 
-    monkeypatch.setattr(cmd_module, "_load_s3_object", _fail_on_third_call)
+    s3_requests.on("HeadObject", _fail_on_third_file)
 
     with pytest.raises(TransientS3Error):
         _run(filter=website.name)
@@ -554,7 +561,7 @@ def test_partial_progress_persists_on_mid_run_failure(mock_s3, monkeypatch):
     assert processed_count == 2
 
 
-def test_deduplicates_filename_collision(mock_s3):
+def test_deduplicates_filename_collision(storage):
     """Filename collisions in the same (website, dirpath) get a numeric suffix."""
     website = WebsiteFactory.create()
     WebsiteContentFactory.create(
@@ -563,7 +570,7 @@ def test_deduplicates_filename_collision(mock_s3):
         dirpath="content/resources",
     )
     key = f"courses/{website.name}/1AbC_transcript.webvtt"
-    mock_s3.put_object(Key=key, Body=b"WEBVTT")
+    storage.put(key, b"WEBVTT")
 
     video = WebsiteContentFactory.create(
         website=website,
@@ -583,7 +590,7 @@ def test_deduplicates_filename_collision(mock_s3):
     assert created.filename == "lecture1_captions_webvtt2"
 
 
-def test_skips_non_video_content(mock_s3):
+def test_skips_non_video_content(storage):
     """Content without resourcetype=Video is not modified even if it has video_files."""
     content = WebsiteContentFactory.create(
         metadata={
@@ -599,13 +606,13 @@ def test_skips_non_video_content(mock_s3):
     assert "video_captions_file" in content.metadata["video_files"]
 
 
-def test_backfills_both_captions_and_transcript_for_same_video(mock_s3):
+def test_backfills_both_captions_and_transcript_for_same_video(storage):
     """A video with both orphaned fields gets both backfilled in the same run."""
     website = WebsiteFactory.create()
     captions_key = f"courses/{website.name}/1Caption_transcript.webvtt"
     transcript_key = f"courses/{website.name}/1Transcript_transcript.pdf"
-    mock_s3.put_object(Key=captions_key, Body=b"WEBVTT")
-    mock_s3.put_object(Key=transcript_key, Body=b"%PDF")
+    storage.put(captions_key, b"WEBVTT")
+    storage.put(transcript_key, b"%PDF")
 
     video = WebsiteContentFactory.create(
         website=website,
@@ -639,7 +646,7 @@ def test_backfills_both_captions_and_transcript_for_same_video(mock_s3):
     assert transcript_resource.metadata["resourcetype"] == "Document"
 
 
-def test_filter_by_website(mock_s3):
+def test_filter_by_website(storage):
     """--filter restricts the backfill to the named website(s)."""
     included = WebsiteFactory.create()
     excluded = WebsiteFactory.create()
@@ -665,7 +672,7 @@ def test_filter_by_website(mock_s3):
     assert "video_captions_file" in excluded_video.metadata["video_files"]
 
 
-def test_truncates_long_video_filename_to_fit_length_limit(mock_s3):
+def test_truncates_long_video_filename_to_fit_length_limit(storage):
     """
     A video filename already at the length limit must not produce a
     too-long filename when suffixed with _captions/_transcript (the actual
@@ -674,7 +681,7 @@ def test_truncates_long_video_filename_to_fit_length_limit(mock_s3):
     website = WebsiteFactory.create()
     long_filename = "a" * CONTENT_FILENAME_MAX_LEN
     key = f"courses/{website.name}/1AbCdEf_transcript.webvtt"
-    mock_s3.put_object(Key=key, Body=b"WEBVTT")
+    storage.put(key, b"WEBVTT")
 
     video = WebsiteContentFactory.create(
         website=website,
@@ -695,7 +702,7 @@ def test_truncates_long_video_filename_to_fit_length_limit(mock_s3):
     assert created.filename.endswith("_captions_webvtt")
 
 
-def test_truncates_long_video_title_to_fit_length_limit(mock_s3):
+def test_truncates_long_video_title_to_fit_length_limit(storage):
     """
     A video title already at the length limit must not produce a too-long
     title when suffixed with captions/transcript.
@@ -703,7 +710,7 @@ def test_truncates_long_video_title_to_fit_length_limit(mock_s3):
     website = WebsiteFactory.create()
     long_title = "a" * CONTENT_TITLE_MAX_LEN
     key = f"courses/{website.name}/1AbCdEf_transcript.webvtt"
-    mock_s3.put_object(Key=key, Body=b"WEBVTT")
+    storage.put(key, b"WEBVTT")
 
     video = WebsiteContentFactory.create(
         website=website,

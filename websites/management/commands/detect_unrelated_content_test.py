@@ -21,38 +21,27 @@ from types import SimpleNamespace
 
 import pytest
 from django.core.management import call_command
-from moto import mock_aws
 
-from main.s3_utils import get_boto3_resource
-from videos.conftest import MOCK_BUCKET_NAME, setup_s3
 from websites.factories import WebsiteContentFactory, WebsiteFactory
-from websites.management.commands.detect_unrelated_content import list_all_s3_keys
 
 pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
-def mock_s3(settings):
-    """Provide a moto-backed S3 bucket (the repo's @mock_aws + setup_s3 convention).
+def mock_s3(storage):
+    """Provide a moto-backed S3 bucket.
 
     Yields a namespace with ``put(keys)`` to add zero-byte objects and
     ``current()`` to read back the bucket's current key set. Real boto3 calls
     made by the command run against moto, so list/delete (and prefix matching)
     use genuine S3 semantics rather than a re-implementation.
     """
-    with mock_aws():
-        setup_s3(settings)  # fake creds + create MOCK_BUCKET_NAME
-        settings.AWS_STORAGE_BUCKET_NAME = MOCK_BUCKET_NAME
-        bucket = get_boto3_resource("s3").Bucket(MOCK_BUCKET_NAME)
 
-        def put(keys):
-            for key in keys:
-                bucket.put_object(Key=key, Body=b"")
+    def put(keys):
+        for key in keys:
+            storage.put(key, b"")
 
-        def current():
-            return {obj.key for obj in bucket.objects.all()}
-
-        yield SimpleNamespace(put=put, current=current)
+    return SimpleNamespace(put=put, current=storage.keys)
 
 
 def _run(**kwargs):
@@ -210,19 +199,22 @@ def test_video_thumbnail_protected_when_video_row_has_no_file(mock_s3):
     assert orphan not in remaining  # genuine orphan still cleaned
 
 
-def test_list_all_s3_keys_paginates(mock_s3):
-    """list_all_s3_keys collects keys across pages (moto paginates at 1000)."""
+def test_detects_more_than_one_page_of_keys(mock_s3):
+    """The listing is read to its end (S3 and moto return 1000 keys at a time)."""
     website = WebsiteFactory.create(name="page-site", short_id="page-site")
     keys = {f"{website.s3_path}/obj_{i}.bin" for i in range(1001)}
     mock_s3.put(keys)
 
-    client = get_boto3_resource("s3").meta.client
-    found = list_all_s3_keys(client, MOCK_BUCKET_NAME, website.s3_path)
+    output = _run(filter="page-site")
 
-    assert found == keys  # all 1001 returned, i.e. the continuation loop ran
+    tmp = _tempfile_path(output)
+    try:
+        assert set(json.loads(tmp.read_text())["page-site"]) == keys
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def test_delete_handles_more_than_1000_keys(mock_s3):
+def test_delete_handles_more_than_1000_keys(mock_s3, s3_requests):
     """Deletion handles >1000 keys, chunked under the delete_objects limit."""
     website = WebsiteFactory.create(name="chunk-site", short_id="chunk-site")
     orphans = {f"{website.s3_path}/orphan_{i}.bin" for i in range(1001)}
@@ -232,10 +224,35 @@ def test_delete_handles_more_than_1000_keys(mock_s3):
 
     assert mock_s3.current() == set()  # all 1001 deleted across batches
     assert "Deleted 1001 unrelated files" in output
+    batches = [
+        len(params["Delete"]["Objects"])
+        for params in s3_requests.calls("DeleteObjects")
+    ]
+    assert batches == [1000, 1]
 
     tmp = _tempfile_path(output)
     if tmp:
         tmp.unlink(missing_ok=True)
+
+
+def test_delete_reports_only_confirmed_keys(mock_s3, s3_requests):
+    """A key that S3 refuses to delete is not reported as deleted."""
+    website = WebsiteFactory.create(name="part-site", short_id="part-site")
+    deleted, refused = (f"{website.s3_path}/{name}.bin" for name in ("a", "b"))
+    mock_s3.put([deleted, refused])
+    s3_requests.on(
+        "DeleteObjects",
+        lambda _: {
+            "Deleted": [{"Key": deleted}],
+            "Errors": [{"Key": refused, "Code": "AccessDenied"}],
+        },
+    )
+
+    output = _run(filter="part-site", delete=True)
+
+    assert "Deleted 1 unrelated files" in output
+    assert deleted in output
+    assert refused not in output
 
 
 def test_large_result_written_to_tempfile(mock_s3):
