@@ -3,7 +3,6 @@
 from contextlib import nullcontext
 from functools import partial
 
-from botocore.exceptions import ClientError
 from django.conf import settings
 from django.core.management import BaseCommand
 from django.db import transaction
@@ -12,7 +11,7 @@ from content_sync.management.utils import get_commit_user, run_deferred_tasks
 from content_sync.repair import collect_repaired_content
 from content_sync.tasks import sync_website_content
 from gdrive_sync.models import DriveFile
-from main.s3_utils import get_boto3_client
+from main.s3_utils import S3_COPY_ERRORS, S3Bucket
 from websites.constants import WEBSITE_SOURCE_STUDIO
 from websites.models import Website, WebsiteContent
 
@@ -36,23 +35,23 @@ class Command(BaseCommand):
             if settings.CONTENT_SYNC_BACKEND
             else None
         )
-        s3 = get_boto3_client("s3")
+        bucket = S3Bucket()
         for site in Website.objects.filter(source=WEBSITE_SOURCE_STUDIO).values(
             "uuid", "name", "short_id", "starter__config__root-url-path"
         ):
             if site["name"] != site["short_id"]:
-                self._repair_site(s3, site, commit_user_id)
+                self._repair_site(bucket, site, commit_user_id)
 
         self.stdout.write("Finished moving s3 objects")
 
-    def _repair_site(self, s3, site, commit_user_id):
+    def _repair_site(self, bucket, site, commit_user_id):
         scope = (
             collect_repaired_content() if commit_user_id is not None else nullcontext()
         )
         repair = None
         try:
             with scope as repair:
-                self._move_files(s3, site)
+                self._move_files(bucket, site)
         finally:
             if repair is not None:
                 transaction.on_commit(
@@ -60,7 +59,7 @@ class Command(BaseCommand):
                     using=repair.connection.alias,
                 )
 
-    def _move_files(self, s3, site):
+    def _move_files(self, bucket, site):
         drive_files = DriveFile.objects.filter(
             website_id=site["uuid"],
             video__isnull=True,
@@ -85,12 +84,7 @@ class Command(BaseCommand):
             )
             self.stdout.write(f"Moving {old_s3_key} to {new_s3_key}")
             try:
-                s3.copy_object(
-                    Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-                    CopySource=f"{settings.AWS_STORAGE_BUCKET_NAME}/{old_s3_key}",
-                    Key=new_s3_key,
-                    ACL="public-read",
-                )
+                bucket.copy(old_s3_key, new_s3_key)
                 with transaction.atomic():
                     drive_file.s3_key = new_s3_key
                     drive_file.save(update_fields=["s3_key", "updated_on"])
@@ -102,11 +96,8 @@ class Command(BaseCommand):
                         content.save(update_fields=["file", "updated_on"])
                     # Keep the source available until the database writes succeed.
                     if not self._source_is_referenced(old_s3_key):
-                        s3.delete_object(
-                            Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-                            Key=old_s3_key,
-                        )
-            except ClientError as exc:
+                        bucket.delete(old_s3_key)
+            except S3_COPY_ERRORS as exc:
                 self.stderr.write(f"Error moving {old_s3_key}: {exc!s}")
 
     @staticmethod

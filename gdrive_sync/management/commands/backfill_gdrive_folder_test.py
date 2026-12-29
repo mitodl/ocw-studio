@@ -56,8 +56,6 @@ def resource(mocker, mock_get_drive_service, storage):
         "gdrive_sync.management.commands.backfill_gdrive_folder.get_drive_service",
         mock_get_drive_service,
     )
-    # The command reads the settings module, which the settings fixture leaves alone
-    mocker.patch("main.settings.AWS_STORAGE_BUCKET_NAME", storage.name)
     website = WebsiteFactory.create(
         name="Test Site", short_id="test-site", gdrive_folder="test_folder"
     )

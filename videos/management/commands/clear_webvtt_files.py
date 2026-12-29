@@ -5,10 +5,9 @@ from s3 and clears out the video resource metadata so it can be repopulates with
 
 import os
 
-from django.conf import settings
 from django.core.management import BaseCommand
 
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3Bucket
 from videos.models import Video
 from websites.constants import RESOURCE_TYPE_VIDEO
 from websites.utils import set_dict_field
@@ -28,8 +27,7 @@ class Command(BaseCommand):
         Run the command
         """
 
-        s3 = get_boto3_resource("s3")
-        bucket = settings.AWS_STORAGE_BUCKET_NAME
+        bucket = S3Bucket()
 
         videos = Video.objects.filter(
             webvtt_transcript_file__endswith="transcript_webvtt"
@@ -38,7 +36,7 @@ class Command(BaseCommand):
         self.stdout.write(f"Removing {videos.count()} webvtt caption files.")
 
         for video in videos:
-            s3.Object(bucket, video.webvtt_transcript_file.name).delete()
+            bucket.delete(video.webvtt_transcript_file.name)
             video.webvtt_transcript_file = None
             video.save()
 

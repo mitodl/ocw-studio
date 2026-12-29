@@ -19,7 +19,7 @@ from content_sync.backends.github import GithubBackend
 from content_sync.models import ContentSyncState
 from fixtures.s3 import source_key
 from gdrive_sync.factories import DriveFileFactory
-from main.s3_utils import get_boto3_client
+from main.s3_utils import S3Bucket
 from users.factories import UserFactory
 from websites import tasks
 from websites.constants import CONTENT_TYPE_RESOURCE
@@ -1541,7 +1541,7 @@ def test_a_target_taken_after_planning_skips_its_group(mock_s3):
     WebsiteContentFactory.create(website=website, file=f"sites/{website.name}/doc.pdf")
     stderr = StringIO()
 
-    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), stderr)
+    result = _execute_renames(renames, S3Bucket(), StringIO(), stderr)
 
     assert mock_s3.copies == []
     assert result.committed == []
@@ -1864,7 +1864,7 @@ def test_a_row_already_on_its_new_key_is_not_copied_again(mock_s3):
     renames, _ = _collect_renames(_files_in(website))
     WebsiteContent.objects.filter(pk=content.pk).update(file=renames[0].new_key)
 
-    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), StringIO())
+    result = _execute_renames(renames, S3Bucket(), StringIO(), StringIO())
 
     assert mock_s3.copies == []
     assert mock_s3.deleted == []
@@ -1884,7 +1884,7 @@ def test_a_partly_committed_shared_object_finishes_the_pending_row(mock_s3):
     new_key = renames[0].new_key
     WebsiteContent.objects.filter(pk=first.pk).update(file=new_key)
 
-    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), StringIO())
+    result = _execute_renames(renames, S3Bucket(), StringIO(), StringIO())
 
     assert len(mock_s3.copies) == 1
     assert result.deletable == [key]
@@ -2354,7 +2354,7 @@ def test_a_row_replaced_after_planning_is_left_alone(mock_s3):
     replaced = f"sites/{website.name}/{UUID_B}_new.pdf"
     WebsiteContent.objects.filter(pk=content.pk).update(file=replaced)
 
-    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), StringIO())
+    result = _execute_renames(renames, S3Bucket(), StringIO(), StringIO())
 
     assert mock_s3.copies == []
     assert result.deletable == []
@@ -2383,7 +2383,7 @@ def test_a_row_replaced_during_the_copy_keeps_its_new_file(mocker, mock_s3):
     mocker.patch.object(command_module, "_commit_row", side_effect=replace_then_commit)
     stderr = StringIO()
 
-    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), stderr)
+    result = _execute_renames(renames, S3Bucket(), StringIO(), stderr)
 
     content.refresh_from_db()
     assert str(content.file) == replaced
@@ -2633,7 +2633,7 @@ def test_a_shared_object_partly_committed_and_partly_changed_is_kept(mock_s3):
         file=f"courses/{second_site.name}/{UUID_B}_new.pdf"
     )
 
-    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), StringIO())
+    result = _execute_renames(renames, S3Bucket(), StringIO(), StringIO())
 
     assert mock_s3.copies == []
     assert result.deletable == []

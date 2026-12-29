@@ -29,9 +29,8 @@ from gdrive_sync.constants import (
 from gdrive_sync.models import DriveFile
 from gdrive_sync.signals import delete_from_s3
 from gdrive_sync.utils import get_gdrive_file, get_resource_name
-from main import settings
 from main.management.commands.filter import WebsiteFilterCommand
-from main.s3_utils import get_boto3_client
+from main.s3_utils import S3Bucket
 from websites.constants import CONTENT_TYPE_RESOURCE, RESOURCE_TYPE_VIDEO
 from websites.models import Website, WebsiteContent
 
@@ -56,7 +55,7 @@ class Command(WebsiteFilterCommand):
         """
 
         super().handle(*args, **options)
-        self.s3 = get_boto3_client("s3")
+        self.bucket = S3Bucket()
         self.gdrive_service = get_drive_service()
         websites = self.get_websites(options["filter"].lower())
         if not websites:
@@ -185,15 +184,10 @@ class Command(WebsiteFilterCommand):
                 return
         file_obj = io.BytesIO()
         self.stdout.write(
-            f"Downloading file {resource.file} from S3 bucket "
-            f"{settings.AWS_STORAGE_BUCKET_NAME}."
+            f"Downloading file {resource.file} from S3 bucket {self.bucket.name}."
         )
         try:
-            self.s3.download_fileobj(
-                settings.AWS_STORAGE_BUCKET_NAME,
-                f"{resource.file}".lstrip("/"),
-                file_obj,
-            )
+            self.bucket.download(f"{resource.file}".lstrip("/"), file_obj)
 
         except (BotoCoreError, ClientError) as e:
             self.stdout.write(f"Error downloading {resource.file}: {e}")
