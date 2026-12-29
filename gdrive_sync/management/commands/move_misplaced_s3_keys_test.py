@@ -52,7 +52,7 @@ def test_syncs_the_moved_file_and_dependent_video(storage, sync_task, field):
     drive_file = _drive_file(site)
     old_key = drive_file.s3_key
     new_key = f"{site.s3_path}/lecture.pdf"
-    storage.put(old_key, b"Lecture notes")
+    storage.put(old_key, b"Lecture notes", ContentType="application/pdf")
     other_content = WebsiteContentFactory.create(file=old_key)
     content = WebsiteContentFactory.create(
         website=site,
@@ -88,6 +88,7 @@ def test_syncs_the_moved_file_and_dependent_video(storage, sync_task, field):
     keys = storage.keys()
     assert keys == {old_key, new_key}
     assert storage.is_public(new_key)
+    assert storage.head(new_key)["ContentType"] == "application/pdf"
     assert content.updated_by_id == site.owner_id
     assert not state.is_synced
     assert f"/{site.url_path}/lecture.pdf" in serialize_content_to_file(config, video)
@@ -149,18 +150,22 @@ def test_syncs_completed_moves_when_interrupted(
             key = drive_file.s3_key
             resources[key] = WebsiteContentFactory.create(website=site, file=key)
             storage.put(key, b"Lecture notes")
-    # Interrupted between the fourth copy and its database write. An error raised
-    # inside the copy would not do: a copy may run in a worker thread, where a
-    # KeyboardInterrupt is never delivered.
     save = DriveFile.save
-    saves = iter([None, None, None, error])
 
-    def save_until_interrupted(self, *args, **kwargs):
-        if failure := next(saves):
-            raise failure
+    def stop_at_fourth_copy(*_):
+        if len(s3_requests.copies) == 4:
+            raise error
+
+    def save_unless_stopped(self, *args, **kwargs):
+        stop_at_fourth_copy()
         return save(self, *args, **kwargs)
 
-    mocker.patch.object(DriveFile, "save", save_until_interrupted)
+    if error is KeyboardInterrupt:
+        # Raised by the database write that follows the copy. A copy may run in a
+        # worker thread, where a KeyboardInterrupt is never delivered.
+        mocker.patch.object(DriveFile, "save", save_unless_stopped)
+    else:
+        s3_requests.on("CopyObject", stop_at_fourth_copy)
 
     with pytest.raises(error):
         _run_move(user=actor.email)

@@ -1,6 +1,7 @@
 """Tests for clear_webvtt_files"""
 
 import pytest
+from botocore.exceptions import ClientError
 from django.core.management import call_command
 
 from videos.factories import VideoFactory
@@ -27,6 +28,20 @@ def _video_with_captions(key):
         },
     )
     return video, resource
+
+
+def test_clear_webvtt_files_refused_delete(storage, s3_requests):
+    """A file that S3 will not delete should stay linked to its video"""
+    key = "courses/a/lecture_transcript_webvtt"
+    video, _ = _video_with_captions(key)
+    storage.put(key)
+    s3_requests.refuse("DeleteObject")
+
+    with pytest.raises(ClientError):
+        call_command("clear_webvtt_files")
+
+    video.refresh_from_db()
+    assert video.webvtt_transcript_file.name == key
 
 
 def test_clear_webvtt_files(storage):

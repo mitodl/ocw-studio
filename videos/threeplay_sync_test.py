@@ -3,6 +3,7 @@
 from io import BytesIO
 
 import pytest
+from botocore.exceptions import ClientError
 from django.core.files import File
 
 from videos.threeplay_sync import (
@@ -38,6 +39,17 @@ def test_upload_to_s3(storage, name, new_name):
 
     assert path == f"/{video.website.s3_path}/{new_name}"
     assert storage.contents() == {path.lstrip("/"): b"from 3play"}
+
+
+def test_upload_to_s3_refused(storage, s3_requests):
+    """A failed upload should be raised, so no resource is made for it"""
+    s3_requests.refuse("PutObject")
+    with pytest.raises(ClientError):
+        upload_to_s3(
+            File(BytesIO(b"from 3play"), name="yt1.vtt"),
+            WebsiteContentFactory.create(),
+        )
+    assert storage.keys() == set()
 
 
 def test_sync_video_captions_and_transcripts_sets_references(mocker):

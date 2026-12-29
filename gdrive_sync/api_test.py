@@ -9,6 +9,7 @@ import boto3
 import pytest
 from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
+from django.db import DatabaseError
 from googleapiclient.http import MediaDownloadProgress
 from mitol.common.utils import now_in_utc
 from moto import mock_aws
@@ -1303,6 +1304,40 @@ def test_rename_file_undoes_everything_when_the_copy_fails(rename_setup, s3_requ
 
     assert _drive_file_and_resource(drive_file) == records
     assert _bucket_contents(bucket) == contents
+
+
+def test_rename_file_undoes_everything_when_the_delete_fails(rename_setup, s3_requests):
+    """A delete that S3 refuses should leave both records on the original file"""
+    drive_file, bucket, _ = rename_setup
+    records, old_key = _drive_file_and_resource(drive_file), drive_file.s3_key
+    s3_requests.refuse("DeleteObject")
+
+    with pytest.raises(ClientError):
+        rename_file(drive_file.resource.text_id, "new_name.pdf")
+
+    assert _drive_file_and_resource(drive_file) == records
+    assert old_key in _bucket_contents(bucket)
+
+
+def test_rename_file_saves_before_touching_the_file(rename_setup, mocker):
+    """A failed save should leave the file where the records say it is"""
+    drive_file, bucket, _ = rename_setup
+    contents = _bucket_contents(bucket)
+    mocker.patch.object(WebsiteContent, "save", side_effect=DatabaseError)
+
+    with pytest.raises(DatabaseError):
+        rename_file(drive_file.resource.text_id, "new_name.pdf")
+
+    assert _bucket_contents(bucket) == contents
+
+
+def test_rename_file_keeps_the_content_type(rename_setup):
+    """Browsers open the renamed file the same way"""
+    drive_file, bucket, _ = rename_setup
+    bucket.put_object(Key=drive_file.s3_key, Body=b"pdf", ContentType="application/pdf")
+    rename_file(drive_file.resource.text_id, "new_name.pdf")
+    drive_file.refresh_from_db()
+    assert bucket.Object(drive_file.s3_key).content_type == "application/pdf"
 
 
 def test_rename_file_to_its_current_key_keeps_the_file(rename_setup):

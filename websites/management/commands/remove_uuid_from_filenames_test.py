@@ -180,9 +180,11 @@ def test_renames_file_with_uuid_prefix(mock_s3):
 
     assert mock_s3.copies == [(old_key, expected_new_key)]
     (copy,) = mock_s3.calls("CopyObject")
-    assert copy["Bucket"] == "storage-bucket"
+    assert copy["Bucket"] == copy["CopySource"]["Bucket"] == "storage-bucket"
     assert copy["ACL"] == "public-read"
     assert mock_s3.deleted == [old_key]
+    (delete,) = mock_s3.calls("DeleteObject")
+    assert delete["Bucket"] == "storage-bucket"
     # The copy must precede the delete — data-safe ordering invariant.
     operations = [operation for operation, _ in mock_s3.log]
     assert operations.index("CopyObject") < operations.index("DeleteObject"), (

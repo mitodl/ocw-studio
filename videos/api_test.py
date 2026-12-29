@@ -5,6 +5,7 @@ from os import path
 from types import SimpleNamespace
 
 import pytest
+from botocore.exceptions import ClientError
 
 from gdrive_sync.factories import DriveFileFactory
 from videos.api import (
@@ -135,6 +136,24 @@ def test_prepare_video_download_file_without_a_size(
     assert storage.read(new_key) == b"my_video__360p_16_9.mp4"
     assert content.file.name == new_key
     assert "file_size" not in content.metadata
+
+
+def test_prepare_video_download_file_when_the_move_fails(
+    transcoded_video, storage, s3_requests
+):
+    """A failed move should be raised, with the file and its key left as they were"""
+    video, content = transcoded_video.video, transcoded_video.content
+    old_keys = set(video.videofiles.values_list("s3_key", flat=True))
+    contents = storage.contents()
+    s3_requests.refuse("CopyObject")
+
+    with pytest.raises(ClientError):
+        prepare_video_download_file(video)
+
+    content.refresh_from_db()
+    assert storage.contents() == contents
+    assert set(video.videofiles.values_list("s3_key", flat=True)) == old_keys
+    assert content.file.name == ""
 
 
 def test_prepare_video_download_file_without_a_match(storage, s3_requests):

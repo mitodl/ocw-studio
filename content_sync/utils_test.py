@@ -4,6 +4,7 @@ import os
 import re
 
 import pytest
+from botocore.exceptions import ClientError
 
 from content_sync.constants import (
     DEV_END,
@@ -188,6 +189,23 @@ def test_move_s3_object(storage):
     assert storage.read("new/menus.yaml") == b"menu content"
     assert storage.head("new/menus.yaml")["ContentType"] == "text/yaml"
     assert storage.is_public("new/menus.yaml")
+
+
+def test_move_s3_object_copies_large_files_in_parts(storage, s3_requests):
+    """S3 refuses to copy more than 5 GB in one request"""
+    storage.put("old/lecture.mp4", bytes(9 * 1024 * 1024))
+    move_s3_object("old/lecture.mp4", "new/lecture.mp4")
+    assert storage.keys() == {"new/lecture.mp4"}
+    assert s3_requests.calls("UploadPartCopy")
+
+
+def test_move_s3_object_keeps_the_file_when_the_copy_fails(storage, s3_requests):
+    """The original should only be deleted after a complete copy"""
+    storage.put("old/menus.yaml", b"menu content")
+    s3_requests.refuse("CopyObject")
+    with pytest.raises(ClientError):
+        move_s3_object("old/menus.yaml", "new/menus.yaml")
+    assert storage.contents() == {"old/menus.yaml": b"menu content"}
 
 
 @pytest.mark.parametrize("is_dev", [True, False])

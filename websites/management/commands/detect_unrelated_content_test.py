@@ -228,6 +228,10 @@ def test_delete_handles_more_than_1000_keys(mock_s3, s3_requests):
         for params in s3_requests.calls("DeleteObjects")
     ]
     assert batches == [1000, 1]
+    # In quiet mode S3 leaves the deleted keys out of its answer. Moto does not.
+    assert not any(
+        params["Delete"].get("Quiet") for params in s3_requests.calls("DeleteObjects")
+    )
 
     tmp = _tempfile_path(output)
     if tmp:

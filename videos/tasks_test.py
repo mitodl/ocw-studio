@@ -758,6 +758,14 @@ def test_delete_s3_objects(storage):
     assert storage.keys() == set()
 
 
+def test_delete_s3_objects_leading_slash(storage):
+    """A slash at the start is part of the key, since some stored files have one"""
+    storage.put("/courses/a/notes.pdf")
+    storage.put("courses/a/notes.pdf")
+    delete_s3_objects(key="/courses/a/notes.pdf")
+    assert storage.keys() == {"courses/a/notes.pdf"}
+
+
 def test_delete_s3_objects_as_filter(storage):
     """Every object under the prefix should be deleted"""
     storage.put("biology/content/resources/biology.md")
@@ -778,6 +786,16 @@ def test_backfill_caption_or_transcript_file_size(storage):
     resource.refresh_from_db()
     assert resource.file.name == "/courses/a/captions.vtt"
     assert resource.metadata["file_size"] == len(b"WEBVTT")
+
+
+def test_backfill_caption_or_transcript_file_size_retries(storage, s3_requests):
+    """A failed lookup should be tried again later"""
+    resource = WebsiteContentFactory.create(
+        type=CONTENT_TYPE_RESOURCE, metadata={"file": "/courses/a/captions.vtt"}
+    )
+    s3_requests.refuse("HeadObject")
+    with pytest.raises(Retry):
+        backfill_caption_or_transcript_file_size.delay(resource.pk)
 
 
 @pytest.mark.parametrize("update_transcript_return_value", [True, False])

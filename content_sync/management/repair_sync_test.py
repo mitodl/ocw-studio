@@ -10,6 +10,7 @@ from threading import Thread
 from uuid import uuid4
 
 import pytest
+from botocore.exceptions import ClientError
 from django.core.management import CommandError, call_command
 from django.db import OperationalError, connection, transaction
 from django.db.models.signals import pre_save
@@ -916,6 +917,27 @@ def test_fix_file_urls_syncs_only_saved_paths(  # noqa: PLR0913, PLR0917
         _assert_sync_queued(sync_task, commit_user, [])
     else:
         sync_task.assert_not_called()
+
+
+def test_fix_file_urls_stops_when_s3_refuses(sync_task, storage, s3_requests):
+    """A refused check says nothing about the file, so it must not count as missing."""
+    content = WebsiteContentFactory.create(
+        type=CONTENT_TYPE_RESOURCE, file="courses/found.pdf"
+    )
+    for operation in ("ListObjects", "ListObjectsV2", "HeadObject"):
+        s3_requests.refuse(operation, code="403")
+
+    with pytest.raises(ClientError):
+        _run_repair(
+            "fix_file_urls",
+            prefix="courses",
+            filter=content.website.name,
+            commit=True,
+            skip_sync=True,
+        )
+
+    content.refresh_from_db()
+    assert content.file.name == "courses/found.pdf"
 
 
 def test_fix_file_urls_with_a_longer_named_copy(sync_task, storage):

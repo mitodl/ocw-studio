@@ -1987,7 +1987,9 @@ def test_backpopulate_archive_videos_batch(archive_buckets, prefix):
     source_prefix = f"{prefix.strip('/')}/".lstrip("/")
     for website in websites:
         archive_buckets.source.put(
-            f"{source_prefix}{website.name}/test_video.mp4", website.name.encode()
+            f"{source_prefix}{website.name}/test_video.mp4",
+            website.name.encode(),
+            ContentType="video/mp4",
         )
 
     result = tasks.backpopulate_archive_videos_batch(
@@ -2006,6 +2008,7 @@ def test_backpopulate_archive_videos_batch(archive_buckets, prefix):
         for bucket in buckets:
             assert bucket.contents() == videos
             assert all(bucket.is_public(key) for key in videos)
+            assert {bucket.head(key)["ContentType"] for key in videos} == {"video/mp4"}
 
 
 def test_backpopulate_archive_videos_batch_reports_missing_videos(archive_buckets):

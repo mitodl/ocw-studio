@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 import pytest
+from botocore.exceptions import ClientError
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 from gdrive_sync.factories import DriveFileFactory
@@ -93,6 +94,14 @@ def test_copy_obj_s3(storage, prefix):
         new_key: b"WEBVTT",
     }
     assert storage.head(new_key)["ContentType"] == "text/vtt"
+
+
+def test_copy_obj_s3_missing_file(storage):
+    """A failed copy should be raised, so no resource is made for it"""
+    source = WebsiteContentFactory.create(file="courses/a/missing.vtt")
+    with pytest.raises(ClientError):
+        copy_obj_s3(source, WebsiteFactory.create())
+    assert storage.keys() == set()
 
 
 def test_create_new_content(mocker):

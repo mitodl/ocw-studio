@@ -8,6 +8,7 @@ from io import StringIO
 from unittest.mock import ANY
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 from django.core.management import call_command
 
 from gdrive_sync.constants import DRIVE_MIMETYPE_FOLDER
@@ -93,8 +94,17 @@ def test_backfill_gdrive_folder(mock_get_drive_service, storage, resource):
     assert drive_file.resource == resource
 
 
-def test_a_file_missing_from_s3_is_skipped(mock_get_drive_service, resource):
-    """A failed download should be reported, with nothing sent to Drive"""
+@pytest.mark.parametrize("error", [None, EndpointConnectionError(endpoint_url="s3")])
+def test_a_failed_download_is_skipped(
+    mock_get_drive_service, resource, s3_requests, error
+):
+    """A missing file or a lost connection is reported, with nothing sent to Drive"""
+
+    def fail(_):
+        if error:
+            raise error
+
+    s3_requests.on("HeadObject", fail)
     create = mock_get_drive_service.return_value.files().create
     create.reset_mock()
     stdout = StringIO()
