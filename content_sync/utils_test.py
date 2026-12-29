@@ -8,7 +8,6 @@ from botocore.exceptions import ClientError
 
 from content_sync.constants import (
     DEV_END,
-    DEV_ENDPOINT_URL,
     DEV_START,
     NON_DEV_END,
     NON_DEV_START,
@@ -52,6 +51,7 @@ from content_sync.utils import (
     move_s3_object,
     strip_lines_between,
 )
+from main.constants import DEV_ENDPOINT_URL
 from websites.constants import CONTENT_TYPE_METADATA
 from websites.factories import (
     WebsiteContentFactory,
@@ -265,7 +265,7 @@ def test_get_common_pipeline_vars(settings, mocker, is_dev):
 def test_get_cli_endpoint_url(settings, mocker, is_dev):
     """get_cli_endpoint_url should return the correct value based on environment"""
     settings.AWS_S3_ENDPOINT_URL = None
-    mock_is_dev = mocker.patch("content_sync.utils.is_dev")
+    mock_is_dev = mocker.patch("main.s3_utils.is_dev")
     mock_is_dev.return_value = is_dev
     cli_endpoint_url = get_cli_endpoint_url()
     expected_cli_endpoint_url = f" --endpoint-url {DEV_ENDPOINT_URL}" if is_dev else ""
@@ -276,7 +276,7 @@ def test_get_cli_endpoint_url(settings, mocker, is_dev):
 def test_get_cli_endpoint_url_configured(settings, mocker, is_dev):
     """AWS_S3_ENDPOINT_URL should win in any environment"""
     settings.AWS_S3_ENDPOINT_URL = "http://rustfs.local-infra.svc.cluster.local:9000"
-    mock_is_dev = mocker.patch("content_sync.utils.is_dev")
+    mock_is_dev = mocker.patch("main.s3_utils.is_dev")
     mock_is_dev.return_value = is_dev
     assert get_cli_endpoint_url() == (
         " --endpoint-url http://rustfs.local-infra.svc.cluster.local:9000"

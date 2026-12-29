@@ -10,7 +10,6 @@ from ol_concourse.lib.resource_types import (
 )
 
 from content_sync.constants import (
-    DEV_ENDPOINT_URL,
     OCW_HUGO_PRODUCTION_TAG_REGEX,
     OCW_HUGO_RC_TAG_REGEX,
     VERSION_DRAFT,
@@ -51,6 +50,7 @@ from content_sync.pipelines.definitions.concourse.site_pipeline import (
     get_site_pipeline_definition_vars,
 )
 from content_sync.utils import get_cli_endpoint_url
+from main.constants import DEV_ENDPOINT_URL
 from main.utils import get_dict_list_item_by_field
 from websites.constants import OCW_HUGO_THEMES_GIT, STARTER_SOURCE_GITHUB
 from websites.factories import WebsiteFactory, WebsiteStarterFactory
@@ -162,6 +162,7 @@ def test_generate_theme_assets_pipeline_definition(  # noqa: C901, PLR0912, PLR0
         "content_sync.pipelines.definitions.concourse.site_pipeline.is_dev"
     )
     mock_utils_is_dev.return_value = is_dev
+    mocker.patch("main.s3_utils.is_dev", return_value=is_dev)
     mock_pipeline_is_dev.return_value = is_dev
     cli_endpoint_url = f" --endpoint-url {DEV_ENDPOINT_URL}" if is_dev else ""
     branch_vars.update(
@@ -841,6 +842,7 @@ def test_offline_content_cleanup_step(website, settings, mocker, is_dev, root_we
     )
     mock_main_utils_is_dev = mocker.patch("main.utils.is_dev")
     mock_utils_is_dev.return_value = is_dev
+    mocker.patch("main.s3_utils.is_dev", return_value=is_dev)
     mock_pipeline_is_dev.return_value = is_dev
     mock_main_utils_is_dev.return_value = is_dev
     cli_endpoint_url = f" --endpoint-url {DEV_ENDPOINT_URL}" if is_dev else ""

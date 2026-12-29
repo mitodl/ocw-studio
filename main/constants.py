@@ -8,6 +8,8 @@ STATUS_FAILED = "Failed"
 
 PRODUCTION_NAMES = {"prod", "production"}
 
+DEV_ENDPOINT_URL = "http://10.1.0.100:9000"
+
 PRIORITY_STEPS = 5  # priority range (0 - 4)
 DEFAULT_PRIORITY = 2  # Half step of range (0 - 4)
 
