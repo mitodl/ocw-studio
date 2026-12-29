@@ -15,12 +15,13 @@ from gdrive_sync.constants import (
 
 if TYPE_CHECKING:
     from gdrive_sync.models import DriveFile
+    from main.s3_utils import S3Bucket
     from websites.models import WebsiteContent
 
 
 def fetch_content_file_size(
     content: WebsiteContent,
-    bucket: s3.Bucket,  # noqa: F821
+    bucket: S3Bucket,
 ) -> int | None:
     """Return the size (in bytes) of the file associated with `content`."""
     size = None
@@ -35,7 +36,7 @@ def fetch_content_file_size(
 
     if file_key:
         file_key = file_key.strip("/")
-        size = bucket.Object(file_key).content_length
+        size = bucket.size(file_key)
     elif content.metadata.get("video_files", {}).get("archive_url"):
         # Some of our video resources are directly linked to YT videos, and their
         # downloadable content is in an archive url.
@@ -48,14 +49,14 @@ def fetch_content_file_size(
 
 def fetch_drive_file_size(
     drive_file: DriveFile,
-    bucket: s3.Bucket,  # noqa: F821
+    bucket: S3Bucket,
 ) -> int | None:
     """Return the size (in bytes) of the file associated with `drive_file.s3_key`."""
     size = None
     file_key = drive_file.s3_key
 
     if file_key:
-        size = bucket.Object(file_key).content_length
+        size = bucket.size(file_key)
 
     return size
 

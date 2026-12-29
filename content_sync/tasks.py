@@ -5,7 +5,6 @@ import os
 from datetime import timedelta
 from urllib.parse import urlparse
 
-import botocore
 import celery
 from django.conf import settings
 from django.db.models import F, Q
@@ -21,7 +20,7 @@ from content_sync.decorators import single_task
 from content_sync.models import ContentSyncState
 from content_sync.utils import get_extra_course_themes, get_publishable_sites
 from main.celery import app
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3_COPY_ERRORS, S3Bucket
 from users.models import User
 from websites.api import (
     get_website_in_root_website_metadata,
@@ -840,7 +839,7 @@ def backpopulate_archive_videos_batch(
 ):  # pylint:disable=too-many-locals
     """Populate archive videos from batches of legacy websites"""
     error_messages = ""
-    s3 = get_boto3_resource("s3")
+    source_bucket = S3Bucket(bucket)
     for website_name in website_names:
         website = Website.objects.get(name=website_name)
         videos = WebsiteContent.objects.filter(website=website).exclude(
@@ -853,7 +852,6 @@ def backpopulate_archive_videos_batch(
                 archive_path, filename = os.path.split(archive_path)
                 parent_folder = archive_path.split("/")[-1:][0]
                 archive_path = os.path.join(parent_folder, filename)  # noqa: PTH118
-                extra_args = {"ACL": "public-read"}
                 source_s3_path = os.path.join(  # noqa: PTH118
                     prefix, archive_path
                 ).lstrip("/")
@@ -867,7 +865,6 @@ def backpopulate_archive_videos_batch(
                     os.path.basename(archive_path),  # noqa: PTH119
                 )
                 try:
-                    s3.Object(bucket, source_s3_path).load()
                     online_destination_buckets = [
                         settings.AWS_STORAGE_BUCKET_NAME,
                         settings.AWS_PREVIEW_BUCKET_NAME,
@@ -878,26 +875,18 @@ def backpopulate_archive_videos_batch(
                         settings.AWS_OFFLINE_PUBLISH_BUCKET_NAME,
                     ]
                     for destination_bucket in online_destination_buckets:
-                        s3.meta.client.copy(
-                            {
-                                "Bucket": bucket,
-                                "Key": source_s3_path,
-                            },
+                        source_bucket.copy_to(
                             destination_bucket,
+                            source_s3_path,
                             online_destination_s3_path,
-                            extra_args,
                         )
                     for destination_bucket in offline_destination_buckets:
-                        s3.meta.client.copy(
-                            {
-                                "Bucket": bucket,
-                                "Key": source_s3_path,
-                            },
+                        source_bucket.copy_to(
                             destination_bucket,
+                            source_s3_path,
                             offline_destination_s3_path,
-                            extra_args,
                         )
-                except botocore.exceptions.ClientError:
+                except S3_COPY_ERRORS:
                     error_message = f"Could not find {source_s3_path} in {bucket}"
                     log.error(error_message)  # noqa: TRY400
                     if error_messages != "":

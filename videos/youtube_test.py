@@ -183,6 +183,24 @@ def test_upload_video_keeps_trying_to_read_the_file(
     assert next(failures, None) is None
 
 
+def test_upload_video_reads_with_our_s3_settings(mocker, youtube_mocker, settings):
+    """The file should be read from the S3 server Studio is set up with"""
+    settings.AWS_S3_ENDPOINT_URL = "https://s3.example.test"
+    reader = mocker.patch("videos.youtube.Reader")
+    videofile = VideoFileFactory()
+    insert = youtube_mocker().videos.return_value.insert
+    insert.return_value.next_chunk.return_value = (None, {"id": "M6LymW_8qVk"})
+
+    YouTubeApi().upload_video(videofile)
+
+    assert reader.call_args.args == (
+        settings.AWS_STORAGE_BUCKET_NAME,
+        videofile.s3_key,
+    )
+    client = reader.call_args.kwargs["client"]
+    assert client.meta.endpoint_url == "https://s3.example.test"
+
+
 def test_upload_video_no_id(youtube_mocker):
     """
     Test that the upload_video task fails if the response contains no id

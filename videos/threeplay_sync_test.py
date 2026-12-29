@@ -24,21 +24,24 @@ pytestmark = pytest.mark.django_db
 
 
 @pytest.mark.parametrize(
-    ("name", "new_name"),
+    ("name", "new_name", "content_type"),
     [
-        ("yt1.webvtt", "yt1_captions.webvtt"),
-        ("yt1.vtt", "yt1_captions.vtt"),
-        ("yt1.pdf", "yt1_transcript.pdf"),
+        ("yt1.webvtt", "yt1_captions.webvtt", "text/vtt"),
+        ("yt1.vtt", "yt1_captions.vtt", "text/vtt"),
+        ("yt1.pdf", "yt1_transcript.pdf", "application/pdf"),
     ],
 )
-def test_upload_to_s3(storage, name, new_name):
-    """The file should be stored in the video's site, under the returned path"""
+def test_upload_to_s3(storage, name, new_name, content_type):
+    """The file should be stored in the video's site, public and with its type"""
     video = WebsiteContentFactory.create()
 
     path = upload_to_s3(File(BytesIO(b"from 3play"), name=name), video)
 
     assert path == f"/{video.website.s3_path}/{new_name}"
-    assert storage.contents() == {path.lstrip("/"): b"from 3play"}
+    key = path.lstrip("/")
+    assert storage.contents() == {key: b"from 3play"}
+    assert storage.head(key)["ContentType"] == content_type
+    assert storage.is_public(key)
 
 
 def test_upload_to_s3_refused(storage, s3_requests):

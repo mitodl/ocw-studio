@@ -19,7 +19,7 @@ from mitol.mail.api import get_message_sender
 from smart_open.s3 import Reader
 
 from content_sync.constants import VERSION_DRAFT, VERSION_LIVE
-from main.s3_utils import get_boto3_client
+from main.s3_utils import S3Bucket
 from main.utils import truncate_words
 from videos.constants import (
     DESTINATION_YOUTUBE,
@@ -189,7 +189,7 @@ class YouTubeApi:
             refresh_token=settings.YT_REFRESH_TOKEN,
         )
         self.client = build("youtube", "v3", credentials=credentials)
-        self.s3 = get_boto3_client("s3")
+        self.bucket = S3Bucket()
 
     def video_status(self, video_id):
         """
@@ -246,7 +246,9 @@ class YouTubeApi:
             # YouTube takes a list of tags. The string is saved to Studio.
             request_body["snippet"]["tags"] = parse_tags(merged_tags)
 
-        with Reader(settings.AWS_STORAGE_BUCKET_NAME, videofile.s3_key) as s3_stream:
+        with Reader(
+            self.bucket.name, videofile.s3_key, client=self.bucket.client
+        ) as s3_stream:
             request = self.client.videos().insert(
                 part=",".join(request_body.keys()),
                 body=request_body,

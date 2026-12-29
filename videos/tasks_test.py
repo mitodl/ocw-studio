@@ -8,6 +8,7 @@ from urllib.parse import urljoin
 import pytest
 import pytz
 import requests
+from botocore.exceptions import ClientError
 from celery.exceptions import Retry
 from django.conf import settings
 from googleapiclient.errors import HttpError, ResumableUploadError
@@ -778,12 +779,16 @@ def test_delete_s3_objects_leading_slash(storage):
     assert storage.keys() == {"courses/a/notes.pdf"}
 
 
-def test_delete_s3_objects_as_filter(storage):
-    """Every object under the prefix should be deleted"""
-    storage.put("biology/content/resources/biology.md")
-    storage.put("chemistry/content/resources/chemistry.md")
-    delete_s3_objects(key="biology/content", as_filter=True)
-    assert storage.keys() == {"chemistry/content/resources/chemistry.md"}
+def test_delete_s3_objects_refused(storage, s3_requests):
+    """The task should fail when S3 refuses, not leave the file behind silently"""
+    storage.put("biology.md")
+    s3_requests.refuse("DeleteObject")
+    s3_requests.on(
+        "DeleteObjects",
+        lambda _: {"Errors": [{"Key": "biology.md", "Code": "AccessDenied"}]},
+    )
+    with pytest.raises(ClientError):
+        delete_s3_objects(key="biology.md")
 
 
 def test_backfill_caption_or_transcript_file_size(storage):

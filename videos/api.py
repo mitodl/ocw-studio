@@ -4,14 +4,12 @@ import logging
 import os
 
 import botocore
-from django.conf import settings
 from django.db import transaction
 from mitol.transcoding.api import media_convert_job
 
-from content_sync.utils import move_s3_object
 from gdrive_sync.models import DriveFile
 from gdrive_sync.utils import fetch_content_file_size
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3Bucket
 from videos.constants import (
     DESTINATION_ARCHIVE,
     DESTINATION_YOUTUBE,
@@ -41,16 +39,15 @@ def prepare_video_download_file(video: Video):
             f"{video_file.s3_key.split('/')[-1]}",
         ]
     ).strip("/")
+    bucket = S3Bucket()
     if new_s3_key != video_file.s3_key:
-        move_s3_object(video_file.s3_key, new_s3_key)
+        bucket.move(video_file.s3_key, new_s3_key)
         video_file.s3_key = new_s3_key
         video_file.save()
     content = DriveFile.objects.get(video=video).resource
     content.file = new_s3_key
 
     # update file size metadata
-    s3 = get_boto3_resource("s3")
-    bucket = s3.Bucket(settings.AWS_STORAGE_BUCKET_NAME)
     try:
         content.metadata["file_size"] = fetch_content_file_size(content, bucket)
     except botocore.exceptions.ClientError as ex:

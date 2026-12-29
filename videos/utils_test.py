@@ -94,6 +94,7 @@ def test_copy_obj_s3(storage, prefix):
         new_key: b"WEBVTT",
     }
     assert storage.head(new_key)["ContentType"] == "text/vtt"
+    assert storage.is_public(new_key)
 
 
 def test_copy_obj_s3_missing_file(storage):

@@ -7,7 +7,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.files import File
 
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3Bucket
 from main.utils import get_dirpath_and_filename, get_file_extension
 from videos.constants import PDF_FORMAT_ID, WEBVTT_FORMAT_ID
 from videos.threeplay_api import fetch_file, threeplay_transcript_api_request
@@ -34,16 +34,19 @@ extension_map = {
     "vtt": {
         "ext": "captions",
         "file_type": "application/x-subrip",
+        "content_type": "text/vtt",
         "resource_type": "Other",
     },
     "webvtt": {
         "ext": "captions",
         "file_type": "application/x-subrip",
+        "content_type": "text/vtt",
         "resource_type": "Other",
     },
     "pdf": {
         "ext": "transcript",
         "file_type": "application/pdf",
+        "content_type": "application/pdf",
         "resource_type": "Document",
     },
 }
@@ -271,9 +274,9 @@ def sync_video_captions_and_transcripts(
 
 def upload_to_s3(file_content: File, video: WebsiteContent) -> str:
     """Uploads the captions/transcript file to the S3 bucket"""  # noqa: D401
-    s3 = get_boto3_resource("s3")
     new_s3_loc = generate_s3_path(file_content, video.website)
-    s3.Object(settings.AWS_STORAGE_BUCKET_NAME, new_s3_loc).upload_fileobj(file_content)
+    file_ext = extension_map[get_file_extension(str(file_content))]
+    S3Bucket().upload(file_content, new_s3_loc, content_type=file_ext["content_type"])
 
     return f"/{new_s3_loc}"
 
