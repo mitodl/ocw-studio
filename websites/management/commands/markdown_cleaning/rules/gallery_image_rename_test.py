@@ -17,8 +17,9 @@ UUID_PREFIX = IMAGE_UUID.replace("-", "")
 
 
 @pytest.fixture
-def mock_s3(s3_requests):
+def mock_s3(settings, s3_requests):
     """Answer the check that a renamed object really exists."""
+    settings.AWS_STORAGE_BUCKET_NAME = "storage-bucket"
     s3_requests.on("HeadObject", lambda _: {"ContentLength": 1})
     return s3_requests
 
