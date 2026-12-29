@@ -85,8 +85,9 @@ def _fail_copy_for(*source_keys):
 
 
 @pytest.fixture
-def mock_s3(s3_requests):
+def mock_s3(settings, s3_requests):
     """Answer the command's S3 requests, so tests need no stored objects."""
+    settings.AWS_STORAGE_BUCKET_NAME = "storage-bucket"
     s3_requests.on("HeadObject", lambda _: {"ContentLength": 1, "ETag": '"etag"'})
     s3_requests.on("CopyObject", lambda _: COPIED)
     s3_requests.on("DeleteObject", lambda _: {})
@@ -168,9 +169,8 @@ def test_strip_uuid_prefix(filename, expected_result):
     assert strip_uuid_prefix(filename) == expected_result
 
 
-def test_renames_file_with_uuid_prefix(settings, mock_s3):
+def test_renames_file_with_uuid_prefix(mock_s3):
     """Files whose basename starts with a 32-char hex UUID prefix are renamed in S3 and in the DB."""
-    settings.AWS_STORAGE_BUCKET_NAME = "storage-bucket"
     website = WebsiteFactory.create()
     old_key = f"sites/{website.name}/{UUID_PREFIX}_document.pdf"
     content = WebsiteContentFactory.create(website=website, file=old_key)
