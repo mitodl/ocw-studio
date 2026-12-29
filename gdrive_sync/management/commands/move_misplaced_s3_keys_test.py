@@ -136,6 +136,29 @@ def test_syncs_successful_moves_after_an_s3_failure(
     sync_task.return_value.get.assert_not_called()
 
 
+def test_a_file_that_changes_during_its_copy_is_left_alone(
+    storage, s3_requests, sync_task
+):
+    """Report the file, keep it where it is, and move the rest."""
+    changing = _drive_file(WebsiteFactory.create())
+    moved = _drive_file(WebsiteFactory.create())
+    key = changing.s3_key
+    # Only a file over 8 MB is copied in parts, which is when S3 notices a change
+    storage.put(key, bytes(9 * 1024 * 1024))
+    storage.put(moved.s3_key, b"Move this")
+    s3_requests.refuse("UploadPartCopy", code="PreconditionFailed")
+    stderr = StringIO()
+
+    _run_move(user=UserFactory.create().email, stderr=stderr)
+
+    changing.refresh_from_db()
+    moved.refresh_from_db()
+    assert f"Error moving {key}" in stderr.getvalue()
+    assert changing.s3_key == key
+    assert storage.keys() == {key, moved.s3_key}
+    assert moved.s3_key == f"{moved.website.s3_path}/lecture.pdf"
+
+
 @pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
 def test_syncs_completed_moves_when_interrupted(
     storage, s3_requests, sync_task, mocker, error
