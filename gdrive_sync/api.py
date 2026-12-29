@@ -727,6 +727,18 @@ def update_sync_status(website: Website, sync_datetime: datetime):
     website.save()
 
 
+def _get_drive_file_to_rename(resource: WebsiteContent) -> DriveFile:
+    """Return the resource's Drive file, unless it is a video original."""
+    drive_file = DriveFile.objects.get(resource=resource)
+    if drive_file.is_video():
+        msg = (
+            "Renaming videos is not supported. The page uses a transcoded copy, "
+            "and the original file from Google Drive is never published."
+        )
+        raise ValueError(msg)
+    return drive_file
+
+
 def _check_rename_filename(
     source: WebsiteContent, destination: WebsiteContent | None, filename: str
 ):
@@ -759,7 +771,7 @@ def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = Non
 
     obj = WebsiteContent.objects.get(text_id=obj_text_id)
     site = obj.website
-    df = DriveFile.objects.get(resource=obj)
+    df = _get_drive_file_to_rename(obj)
     # slugify just the provided name and then make the extensions lowercase
     filepath = Path(obj_new_filename)
     suffixes = "".join(filepath.suffixes)

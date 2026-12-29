@@ -1220,6 +1220,48 @@ def test_rename_file_same_name(rename_setup):
     _assert_rename_rejected(rename_setup, drive_file.resource, message)
 
 
+def _store_as_video(drive_file, bucket, *, page_file):
+    """Store the Drive file as a video original and set the file its page uses."""
+    site, resource = drive_file.website, drive_file.resource
+    bucket.Object(drive_file.s3_key).delete()
+    drive_file.s3_key = f"gdrive_uploads/{site.name}/{drive_file.file_id}/lecture.mp4"
+    drive_file.mime_type = "video/mp4"
+    drive_file.drive_path = f"{site.short_id}/{DRIVE_FOLDER_VIDEOS_FINAL}"
+    drive_file.save()
+    resource.file = page_file
+    resource.save()
+    for key in filter(None, [drive_file.s3_key, page_file]):
+        bucket.put_object(Key=key, Body=key.encode())
+
+
+@pytest.mark.parametrize("transcoded", [True, False])
+def test_rename_file_rejects_video(rename_setup, transcoded):
+    """A video original is never published, so its page must not point to it."""
+    drive_file, bucket, _ = rename_setup
+    resource = drive_file.resource
+    copy = f"{drive_file.website.s3_path}/lecture_360p_16_9.mp4"
+    _store_as_video(drive_file, bucket, page_file=copy if transcoded else "")
+    original_key, contents = drive_file.s3_key, _bucket_contents(bucket)
+
+    with pytest.raises(ValueError, match="Renaming videos is not supported"):
+        rename_file(resource.text_id, "renamed.mp4")
+
+    drive_file.refresh_from_db()
+    resource.refresh_from_db()
+    assert drive_file.s3_key == original_key
+    assert resource.file.name == (copy if transcoded else "")
+    assert _bucket_contents(bucket) == contents
+
+
+def test_rename_file_allows_video_type_outside_videos_folder(rename_setup):
+    """A video uploaded as a plain file is published from its own key."""
+    drive_file, bucket, _ = rename_setup
+    drive_file.mime_type = "video/mpeg"
+    drive_file.drive_path = f"{drive_file.website.short_id}/{DRIVE_FOLDER_FILES_FINAL}"
+    drive_file.save()
+    _rename_and_check_move(drive_file, bucket)
+
+
 @pytest.mark.parametrize("case", ["same_site", "cross_site", "other_site_only"])
 def test_rename_file_shared_destination(rename_setup, case):
     """Reject a destination shared by resources or owned by another site."""
