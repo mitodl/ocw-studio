@@ -7,9 +7,8 @@ The command compares the set of object keys present in S3 (under each website's
 that is not backed by content.
 
 These tests drive the command through ``call_command`` against a moto-backed S3
-bucket (``@mock_aws`` + the shared ``setup_s3`` helper, matching the repo
-convention). The tests at the bottom are regression tests for deletion-safety
-hardening: metadata-stored file paths, soft-deleted content, and the S3
+bucket (the shared ``storage`` fixture). The tests at the bottom are regression
+tests for deletion-safety hardening: metadata-stored file paths, soft-deleted content, and the S3
 prefix-collision fix.
 """  # noqa: INP001
 
