@@ -87,7 +87,7 @@ class Command(WebsiteFilterCommand):
                     rf"{prefix}/{content.website.name}/\2",
                     content.file.name,
                 )
-                file_exists = bucket.exists(new_path)
+                file_exists = len(list(bucket.keys(new_path))) == 1
                 content_summary = {
                     "website": content.website.name,
                     "content": content.text_id,
