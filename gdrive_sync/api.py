@@ -732,6 +732,19 @@ def _get_drive_file_to_rename(resource: WebsiteContent) -> DriveFile:
     return drive_file
 
 
+def _check_rename_key(source: WebsiteContent, drive_file: DriveFile, new_key: str):
+    """Check that the rename moves the resource's own file, and to another key."""
+    path = str(source.file).lstrip("/")
+    key = drive_file.s3_key.lstrip("/")
+    if new_key.lstrip("/") in (path, key):
+        msg = "New filename is the same as the existing filename."
+        raise ValueError(msg)
+    if drive_file.is_video() and path != key:
+        # The page links to the smaller copy made by transcoding
+        msg = f"Not renaming the original video, since the resource uses {source.file}."
+        raise ValueError(msg)
+
+
 def _check_rename_filename(
     source: WebsiteContent, destination: WebsiteContent | None, filename: str
 ):
@@ -778,9 +791,7 @@ def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = Non
     df_path = df.s3_key.split("/")
     df_path[-1] = new_filename
     new_key = "/".join(df_path)
-    if new_key in (df.s3_key, str(obj.file).lstrip("/")):
-        msg = "New filename is the same as the existing filename."
-        raise ValueError(msg)
+    _check_rename_key(obj, df, new_key)
     destinations = list(
         WebsiteContent.objects.filter(file__in=[new_key, f"/{new_key}"])
     )

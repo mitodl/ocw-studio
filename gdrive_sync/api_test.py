@@ -1380,15 +1380,49 @@ def test_rename_file_to_its_current_key_keeps_the_file(
     assert s3_requests.deleted == []
 
 
-@pytest.mark.parametrize("prefix", ["", "/"], ids=["plain", "leading_slash"])
-def test_rename_file_to_the_resource_path(rename_setup, prefix):
+@pytest.mark.parametrize("key_prefix", ["", "/"], ids=["key", "key_with_slash"])
+@pytest.mark.parametrize("path_prefix", ["", "/"], ids=["path", "path_with_slash"])
+def test_rename_file_to_the_resource_path(rename_setup, key_prefix, path_prefix):
     """The resource's own path is not free, even when its file has another key"""
-    drive_file, _, _ = rename_setup
+    drive_file, bucket, _ = rename_setup
+    drive_file.s3_key = f"{key_prefix}{drive_file.s3_key}"
+    drive_file.save()
+    bucket.put_object(Key=drive_file.s3_key, Body=b"drive file")
     resource = drive_file.resource
-    resource.file = f"{prefix}{drive_file.website.s3_path}/other.pdf"
+    resource.file = f"{path_prefix}{drive_file.website.s3_path}/other.pdf"
     resource.save()
     message = "New filename is the same as the existing filename"
     _assert_rename_rejected(rename_setup, resource, message)
+
+
+def test_rename_file_with_another_path(rename_setup):
+    """Other files can be renamed when their resource has another path"""
+    drive_file, bucket, _ = rename_setup
+    resource = drive_file.resource
+    resource.file = f"{drive_file.website.s3_path}/other.pdf"
+    resource.save()
+    _rename_and_check_move(drive_file, bucket)
+
+
+def test_rename_file_keeps_a_video_download(rename_setup):
+    """A video page links to a smaller copy, which renaming the original would unlink"""
+    drive_file, bucket, _ = rename_setup
+    site, resource = drive_file.website, drive_file.resource
+    drive_file.s3_key = f"gdrive_uploads/{site.name}/drive-id/lecture.mp4"
+    drive_file.mime_type = "video/mp4"
+    drive_file.drive_path = f"{site.short_id}/{DRIVE_FOLDER_VIDEOS_FINAL}"
+    drive_file.save()
+    resource.file = f"{site.s3_path}/lecture_360p_16_9.mp4"
+    resource.save()
+    bucket.put_object(Key=drive_file.s3_key, Body=b"original")
+    bucket.put_object(Key=resource.file.name, Body=b"smaller copy")
+    records, contents = _drive_file_and_resource(drive_file), _bucket_contents(bucket)
+
+    with pytest.raises(ValueError, match="Not renaming the original video"):
+        rename_file(resource.text_id, "renamed.mp4")
+
+    assert _drive_file_and_resource(drive_file) == records
+    assert _bucket_contents(bucket) == contents
 
 
 @pytest.mark.parametrize("case", ["same_site", "cross_site", "other_site_only"])
