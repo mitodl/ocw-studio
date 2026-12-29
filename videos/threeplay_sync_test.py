@@ -52,6 +52,15 @@ def test_upload_to_s3_refused(storage, s3_requests):
     assert storage.keys() == set()
 
 
+@pytest.mark.parametrize("name", ["yt1.webvtt", "yt1.pdf"])
+def test_upload_to_s3_type_and_permissions(storage, name):
+    """The file should get S3's default type and no public permission"""
+    video = WebsiteContentFactory.create()
+    key = upload_to_s3(File(BytesIO(b"from 3play"), name=name), video).lstrip("/")
+    assert storage.head(key)["ContentType"] == "binary/octet-stream"
+    assert not storage.is_public(key)
+
+
 def test_sync_video_captions_and_transcripts_sets_references(mocker):
     """3Play sync should create caption/transcript resources and set _resource fields."""
     starter = WebsiteStarterFactory.create(slug="ocw-course-v2")

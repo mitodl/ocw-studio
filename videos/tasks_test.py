@@ -742,6 +742,18 @@ def test_mail_youtube_upload_success_trigger(mocker, youtube_status, file_status
     assert mock_mail_success.call_count == (1 if should_email else 0)
 
 
+def test_delete_s3_objects_ignores_a_refusal(storage, s3_requests):
+    """A file that S3 will not delete should not fail the task"""
+    storage.put("biology.md")
+    s3_requests.refuse("DeleteObject")
+    s3_requests.on(
+        "DeleteObjects",
+        lambda _: {"Errors": [{"Key": "biology.md", "Code": "AccessDenied"}]},
+    )
+    delete_s3_objects(key="biology.md")
+    assert s3_requests.deleted == ["biology.md"]
+
+
 def test_delete_s3_objects(storage):
     """Only the object with that exact key should be deleted"""
     storage.put("biology/config/menus.yaml")

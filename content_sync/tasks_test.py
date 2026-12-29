@@ -17,6 +17,7 @@ from pytest import fixture  # noqa: PT013
 from requests import HTTPError
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import Timeout
+from s3transfer.exceptions import S3CopyFailedError
 
 from content_sync import api, tasks
 from content_sync.apis.github import GithubApiWrapper
@@ -1968,6 +1969,20 @@ def _site_with_archive_video(domain_prefix="https://archive.org/download/"):
         },
     )
     return website
+
+
+def test_backpopulate_archive_videos_batch_with_a_changing_video(
+    archive_buckets, s3_requests
+):
+    """A video that changes while it is copied should fail the task"""
+    website = _site_with_archive_video()
+    # Only a file over 8 MB is copied in parts, which is when S3 notices a change
+    archive_buckets.source.put(f"{website.name}/test_video.mp4", bytes(9 * 1024 * 1024))
+    s3_requests.refuse("UploadPartCopy", code="PreconditionFailed")
+    with pytest.raises(S3CopyFailedError):
+        tasks.backpopulate_archive_videos_batch(
+            archive_buckets.source.name, "", [website.name]
+        )
 
 
 @pytest.mark.parametrize(

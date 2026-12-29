@@ -104,6 +104,13 @@ def test_copy_obj_s3_missing_file(storage):
     assert storage.keys() == set()
 
 
+def test_copy_obj_s3_permissions(storage):
+    """The copy should not take over the original's public permission"""
+    source = WebsiteContentFactory.create(file="courses/a/lecture.vtt")
+    storage.put("courses/a/lecture.vtt", b"WEBVTT", ACL="public-read")
+    assert not storage.is_public(copy_obj_s3(source, WebsiteFactory.create()))
+
+
 def test_create_new_content(mocker):
     """Test that create_new_content creates or updates the resource correctly."""
     source_course = WebsiteFactory.create()
