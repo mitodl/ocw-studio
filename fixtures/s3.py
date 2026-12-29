@@ -108,8 +108,13 @@ class Storage:
 
 
 @pytest.fixture
-def s3_requests(monkeypatch):
-    """Record S3 requests, and let a test refuse or answer them"""
+def s3_requests(monkeypatch, make_bucket):  # noqa: ARG001
+    """
+    Record S3 requests, and let a test refuse or answer them.
+
+    This needs moto even if the test has no bucket. Without it, boto3 looks for
+    credentials on the network, and requests a test does not answer are sent.
+    """
     send = BaseClient._make_api_call  # noqa: SLF001
     requests = S3Requests()
 
