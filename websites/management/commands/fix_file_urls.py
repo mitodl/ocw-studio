@@ -3,11 +3,9 @@
 import csv
 import re
 
-from django.conf import settings
-
 from content_sync.management.utils import sync_repaired_content
 from main.management.commands.filter import WebsiteFilterCommand
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3Bucket
 from websites.constants import CONTENT_TYPE_RESOURCE
 from websites.models import WebsiteContent
 
@@ -82,16 +80,14 @@ class Command(WebsiteFilterCommand):
             enabled=commit_changes and not options["skip_sync"],
             user_email=options["user"],
         ):
-            s3_bucket = get_boto3_resource("s3").Bucket(
-                name=settings.AWS_STORAGE_BUCKET_NAME
-            )
+            bucket = S3Bucket()
             for content in bad_paths:
                 new_path = re.sub(
                     rf"^(/?{prefix}/)(.*)",
                     rf"{prefix}/{content.website.name}/\2",
                     content.file.name,
                 )
-                file_exists = len(list(s3_bucket.objects.filter(Prefix=new_path))) == 1
+                file_exists = bucket.exists(new_path)
                 content_summary = {
                     "website": content.website.name,
                     "content": content.text_id,

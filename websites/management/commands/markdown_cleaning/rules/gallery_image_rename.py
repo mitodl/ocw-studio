@@ -3,9 +3,7 @@
 import logging
 import re
 
-from django.conf import settings
-
-from main.s3_utils import get_boto3_client
+from main.s3_utils import S3Bucket
 from websites.management.commands.markdown_cleaning.cleanup_rule import PyparsingRule
 from websites.management.commands.markdown_cleaning.shortcode_parser import (
     ShortcodeParser,
@@ -163,7 +161,7 @@ class GalleryImageRenameRule(BaseGalleryHrefRewriteRule):
         super().__init__()
         self._site_cache = {}
         self._key_exists: dict[str, bool] = {}
-        self._s3_client = None
+        self._bucket = None
 
     def _site_maps(self, website_id):
         """
@@ -214,25 +212,24 @@ class GalleryImageRenameRule(BaseGalleryHrefRewriteRule):
         by several gallery pages, and a full repair run scans thousands of
         them.
         """
-        if self._s3_client is None:
-            self._s3_client = get_boto3_client("s3")
+        if self._bucket is None:
+            self._bucket = S3Bucket()
         for s3_key in sorted(s3_keys):
             if s3_key not in self._key_exists:
+                reason = "not found"
                 try:
-                    self._s3_client.head_object(
-                        Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=s3_key
-                    )
+                    exists = self._bucket.exists(s3_key)
                 except Exception as exc:  # noqa: BLE001
+                    exists, reason = False, exc
+                if not exists:
                     # Either the object is gone (database/S3 drift) or the
                     # lookup itself failed. Neither confirms the rename.
                     log.warning(
                         "Gallery href fix: could not confirm S3 object %s (%s)",
                         s3_key,
-                        exc,
+                        reason,
                     )
-                    self._key_exists[s3_key] = False
-                else:
-                    self._key_exists[s3_key] = True
+                self._key_exists[s3_key] = exists
             if self._key_exists[s3_key]:
                 return True
         return False

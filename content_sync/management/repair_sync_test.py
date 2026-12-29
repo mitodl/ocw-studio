@@ -941,7 +941,7 @@ def test_fix_file_urls_stops_when_s3_refuses(sync_task, storage, s3_requests):
 
 
 def test_fix_file_urls_with_a_longer_named_copy(sync_task, storage):
-    """A file next to one whose name starts with its name counts as missing."""
+    """A second file whose name starts with this one's does not hide it."""
     content = WebsiteContentFactory.create(
         type=CONTENT_TYPE_RESOURCE, file="courses/found.pdf"
     )
@@ -958,7 +958,7 @@ def test_fix_file_urls_with_a_longer_named_copy(sync_task, storage):
     )
 
     content.refresh_from_db()
-    assert content.file.name == "courses/found.pdf"
+    assert content.file.name == new_path
 
 
 @pytest.mark.parametrize(
