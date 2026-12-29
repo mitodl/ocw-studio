@@ -45,6 +45,7 @@ def test_fetch_content_file_size_from_s3(settings):
     contents = [
         WebsiteContentFactory.create(),
         WebsiteContentFactory.create(metadata={"file": FILE_KEY}),
+        WebsiteContentFactory.create(metadata={"file": f"/{FILE_KEY}"}),
         WebsiteContentFactory.create(metadata={"file_location": FILE_KEY}),
     ]
     contents[0].file = File(bucket.Object(FILE_KEY), name=FILE_KEY)

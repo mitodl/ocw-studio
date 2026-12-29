@@ -360,6 +360,34 @@ def test_delete_drive_file(mocker, has_user):
     )
 
 
+def test_populate_file_sizes_reads_s3(storage):
+    """Sizes should come from S3, and a missing file should not stop the others"""
+    website = WebsiteFactory.create()
+    stored, missing = (
+        WebsiteContentFactory.create(
+            website=website, type=CONTENT_TYPE_RESOURCE, metadata={}, file=file
+        )
+        for file in ("/courses/a/stored.pdf", "/courses/a/missing.pdf")
+    )
+    stored_drive_file, missing_drive_file = (
+        DriveFileFactory.create(
+            website=website, resource=missing, s3_key=s3_key, size=None
+        )
+        for s3_key in ("courses/a/drive.pdf", "courses/a/missing.pdf")
+    )
+    storage.put("courses/a/stored.pdf", b"pdf")
+    storage.put("courses/a/drive.pdf", b"from drive")
+
+    populate_file_sizes.delay(website.name, override_existing=False)
+
+    for item in (stored, missing, stored_drive_file, missing_drive_file):
+        item.refresh_from_db()
+    assert stored.metadata["file_size"] == len(b"pdf")
+    assert missing.metadata["file_size"] is None
+    assert stored_drive_file.size == len(b"from drive")
+    assert missing_drive_file.size is None
+
+
 @mock_aws
 @pytest.mark.parametrize("override_existing", [True, False])
 def test_populate_file_sizes_for_content(settings, mocker, override_existing):

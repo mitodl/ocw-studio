@@ -12,11 +12,9 @@ pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
-def overwrite(settings, mocker):
+def overwrite(settings, mocker, storage):
     """Set up a rename that replaces an unused resource."""
-    settings.AWS_STORAGE_BUCKET_NAME = "test-bucket"
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
-    mocker.patch("gdrive_sync.api.get_boto3_resource")
     backend = mocker.patch("gdrive_sync.api.get_sync_backend")
     site = WebsiteFactory.create()
     source = WebsiteContentFactory.create(
@@ -35,6 +33,8 @@ def overwrite(settings, mocker):
         file=f"{site.s3_path}/new.pdf",
         updated_by=site.owner,
     )
+    storage.put(source.file.name, b"source")
+    storage.put(destination.file.name, b"destination")
     return source, destination, backend
 
 
