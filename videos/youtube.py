@@ -19,7 +19,7 @@ from mitol.mail.api import get_message_sender
 from smart_open.s3 import Reader
 
 from content_sync.constants import VERSION_DRAFT, VERSION_LIVE
-from main.s3_utils import S3Bucket
+from main.s3_utils import get_boto3_options
 from main.utils import truncate_words
 from videos.constants import (
     DESTINATION_YOUTUBE,
@@ -175,11 +175,10 @@ class YouTubeApi:
     """
 
     client = None
-    s3 = None
 
     def __init__(self):
         """
-        Generate an authorized YouTube API client and S3 client
+        Generate an authorized YouTube API client
         """
         credentials = Credentials(
             settings.YT_ACCESS_TOKEN,
@@ -189,7 +188,6 @@ class YouTubeApi:
             refresh_token=settings.YT_REFRESH_TOKEN,
         )
         self.client = build("youtube", "v3", credentials=credentials)
-        self.bucket = S3Bucket()
 
     def video_status(self, video_id):
         """
@@ -247,7 +245,11 @@ class YouTubeApi:
             request_body["snippet"]["tags"] = parse_tags(merged_tags)
 
         with Reader(
-            self.bucket.name, videofile.s3_key, client=self.bucket.client
+            settings.AWS_STORAGE_BUCKET_NAME,
+            videofile.s3_key,
+            # Options, not a client: smart_open's own client retries more often,
+            # and an upload that fails to read the file is not tried again
+            client_kwargs={"S3.Client": get_boto3_options()},
         ) as s3_stream:
             request = self.client.videos().insert(
                 part=",".join(request_body.keys()),
