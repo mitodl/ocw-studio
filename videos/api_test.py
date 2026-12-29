@@ -2,6 +2,7 @@
 
 import json
 from os import path
+from types import SimpleNamespace
 
 import pytest
 
@@ -82,38 +83,71 @@ def test_process_video_outputs(mocker):
             assert "_youtube." not in videofile.s3_key
 
 
-@pytest.mark.parametrize("files_exist", [True, False])
-def test_prepare_video_download_file(settings, mocker, files_exist):
-    """The correct video file S3 path should be changed, and Website.file updated"""
+@pytest.fixture
+def transcoded_video(settings, storage):
+    """Create a video, its resource, and the three archive files made from it"""
     content = WebsiteContentFactory.create(type=CONTENT_TYPE_RESOURCE)
     video = VideoFactory.create(website=content.website)
     DriveFileFactory.create(website=video.website, video=video, resource=content)
-    mock_move_s3 = mocker.patch("videos.api.move_s3_object")
-
-    NEW_FILE_SIZE = 1234
-    mock_fetch_content_file_size = mocker.patch("videos.api.fetch_content_file_size")
-    mock_fetch_content_file_size.return_value = NEW_FILE_SIZE
-
-    dl_video_name = "my_video__360p_16_9.mp4"
-    if files_exist:
-        for name in ("my_video_youtube.mp4", dl_video_name, "my_video_360p_4_3.mp4"):
-            VideoFileFactory.create(
-                video=video,
-                s3_key=f"{settings.VIDEO_S3_TRANSCODE_PREFIX}/fakejobid/{video.website.name}/{name}",
-                destination=DESTINATION_ARCHIVE,
-            )
-    prepare_video_download_file(video)
-    content.refresh_from_db()
-    if files_exist:
-        mock_move_s3.assert_called_once_with(
-            f"{settings.VIDEO_S3_TRANSCODE_PREFIX}/fakejobid/{video.website.name}/{dl_video_name}",
-            f"{video.website.s3_path}/{dl_video_name}",
+    folder = f"{settings.VIDEO_S3_TRANSCODE_PREFIX}/fakejobid/{video.website.name}"
+    for name in (
+        "my_video_youtube.mp4",
+        "my_video__360p_16_9.mp4",
+        "my_video_360p_4_3.mp4",
+    ):
+        key = f"{folder}/{name}"
+        VideoFileFactory.create(
+            video=video, s3_key=key, destination=DESTINATION_ARCHIVE
         )
-        assert content.file.name == f"{video.website.s3_path}/{dl_video_name}"
-        assert content.metadata["file_size"] == NEW_FILE_SIZE
-    else:
-        mock_move_s3.assert_not_called()
-        assert content.file.name == ""
+        storage.put(key, name.encode())
+    return SimpleNamespace(video=video, content=content, folder=folder)
+
+
+def test_prepare_video_download_file(transcoded_video, storage):
+    """The downloadable file should move to the site's path and be set on the resource"""
+    video, content = transcoded_video.video, transcoded_video.content
+    old_key = f"{transcoded_video.folder}/my_video__360p_16_9.mp4"
+    new_key = f"{video.website.s3_path}/my_video__360p_16_9.mp4"
+    video_file = video.videofiles.get(s3_key=old_key)
+    other_keys = storage.keys() - {old_key}
+
+    prepare_video_download_file(video)
+
+    content.refresh_from_db()
+    video_file.refresh_from_db()
+    assert storage.keys() == {*other_keys, new_key}
+    assert storage.read(new_key) == b"my_video__360p_16_9.mp4"
+    assert video_file.s3_key == content.file.name == new_key
+    assert content.metadata["file_size"] == len(b"my_video__360p_16_9.mp4")
+
+
+def test_prepare_video_download_file_without_a_size(
+    transcoded_video, storage, s3_requests
+):
+    """A failed size lookup should not lose the moved file"""
+    video, content = transcoded_video.video, transcoded_video.content
+    new_key = f"{video.website.s3_path}/my_video__360p_16_9.mp4"
+    s3_requests.refuse("HeadObject", key=new_key, code="403")
+
+    prepare_video_download_file(video)
+
+    content.refresh_from_db()
+    assert storage.read(new_key) == b"my_video__360p_16_9.mp4"
+    assert content.file.name == new_key
+    assert "file_size" not in content.metadata
+
+
+def test_prepare_video_download_file_without_a_match(storage, s3_requests):
+    """Nothing should move when no file is the downloadable one"""
+    content = WebsiteContentFactory.create(type=CONTENT_TYPE_RESOURCE)
+    video = VideoFactory.create(website=content.website)
+    DriveFileFactory.create(website=video.website, video=video, resource=content)
+
+    prepare_video_download_file(video)
+
+    content.refresh_from_db()
+    assert content.file.name == ""
+    assert s3_requests.copies == []
 
 
 @pytest.mark.parametrize("raises_exception", [True, False])

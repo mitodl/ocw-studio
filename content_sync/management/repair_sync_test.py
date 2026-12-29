@@ -312,8 +312,8 @@ def test_reverted_write_includes_a_synced_intermediate_version(committed_content
     [None, "", "unknown@example.com", "inactive@example.com"],
     ids=["missing", "blank", "unknown", "inactive"],
 )
-def test_repair_rejects_invalid_user_before_side_effects(
-    command_args, command_options, email, sync_task, mocker
+def test_repair_rejects_invalid_user_before_side_effects(  # noqa: PLR0913, PLR0917
+    command_args, command_options, email, sync_task, storage, s3_requests
 ):
     """Invalid attribution prevents content edits, archive moves, and the sync."""
     UserFactory.create(email="inactive@example.com", is_active=False)
@@ -336,13 +336,8 @@ def test_repair_rejects_invalid_user_before_side_effects(
         video=video, destination=DESTINATION_ARCHIVE, s3_key=archive_key
     )
     DriveFileFactory.create(website=site, video=video, resource=resource)
-    bucket = mocker.patch(
-        "websites.management.commands.fix_file_urls.get_boto3_resource"
-    ).return_value.Bucket.return_value
-    bucket.objects.filter.return_value = [f"courses/{site.name}/handout.pdf"]
-    move = mocker.patch("videos.api.move_s3_object")
-    mocker.patch("videos.api.get_boto3_resource")
-    mocker.patch("videos.api.fetch_content_file_size", return_value=123)
+    storage.put(f"courses/{site.name}/handout.pdf")
+    storage.put(archive_key)
 
     options = {**command_options, "filter": site.name}
     if email is not None:
@@ -356,7 +351,8 @@ def test_repair_rejects_invalid_user_before_side_effects(
     assert page.metadata["description"] == description
     assert resource.file.name == "courses/handout.pdf"
     assert video_file.s3_key == archive_key
-    move.assert_not_called()
+    assert s3_requests.copies == []
+    assert s3_requests.deleted == []
     sync_task.assert_not_called()
 
 
@@ -1016,7 +1012,7 @@ def test_fix_file_urls_syncs_videos_with_changed_published_paths(
 
 
 def test_backpopulate_video_downloads_syncs_writes_before_a_caught_error(
-    sync_task, commit_user, mocker
+    sync_task, commit_user, mocker, storage
 ):
     """An S3 move alone is insufficient, but a saved 3Play transcript belongs in the repair."""
     website = WebsiteFactory.create(starter__slug="ocw-course-v2")
@@ -1044,9 +1040,8 @@ def test_backpopulate_video_downloads_syncs_writes_before_a_caught_error(
     )
     VideoFactory.create(website=website)
     WebsiteContentFactory.create(website=website)
-    mocker.patch("videos.api.move_s3_object")
-    mocker.patch("videos.api.get_boto3_resource")
-    mocker.patch("videos.api.fetch_content_file_size", return_value=123)
+    storage.put("original/a_360p_16_9.mp4")
+    storage.put("original/b_360p_16_9.mp4")
     threeplay = mocker.patch(
         "videos.threeplay_sync.threeplay_transcript_api_request",
         return_value={"data": [{"status": "complete", "id": 11, "media_file_id": 22}]},
@@ -1103,12 +1098,12 @@ def test_backpopulate_waits_for_worker_before_git_sync(  # noqa: PLR0913, PLR091
     commit_user,
     mocker,
     settings,
+    storage,
 ):
     """The only Git write includes the final size, even if the worker finishes last."""
     site = WebsiteFactory.create()
     resource = _archive_video(site, "lecture", initial_size)
-    mocker.patch("videos.api.get_boto3_resource")
-    mocker.patch("videos.api.fetch_content_file_size", return_value=100)
+    storage.put(resource.file.name, bytes(100))
     mocker.patch(
         "videos.threeplay_sync.threeplay_transcript_api_request",
         side_effect=ValueError("3Play unavailable"),
@@ -1206,7 +1201,7 @@ def _archive_video(site, filename, size):
     "propagate", [False, True], ids=["failed-result", "eager-exception"]
 )
 def test_failed_archive_worker_preserves_other_repairs(  # noqa: PLR0913, PLR0917
-    sync_task, commit_user, mocker, caplog, monkeypatch, propagate
+    sync_task, commit_user, mocker, caplog, monkeypatch, propagate, storage
 ):
     """Keep a command write made before a failed lookup and another worker's change."""
     site = WebsiteFactory.create()
@@ -1215,8 +1210,8 @@ def test_failed_archive_worker_preserves_other_repairs(  # noqa: PLR0913, PLR091
     )
     failed = _archive_video(site, "failed", 50)
     updated = _archive_video(site, "updated", 100)
-    mocker.patch("videos.api.get_boto3_resource")
-    mocker.patch("videos.api.fetch_content_file_size", return_value=100)
+    for resource in (failed, updated):
+        storage.put(resource.file.name, bytes(100))
     mocker.patch(
         "videos.threeplay_sync.threeplay_transcript_api_request",
         return_value={"data": []},

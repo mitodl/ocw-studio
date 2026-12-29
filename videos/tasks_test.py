@@ -11,7 +11,6 @@ import requests
 from celery.exceptions import Retry
 from django.conf import settings
 from googleapiclient.errors import HttpError, ResumableUploadError
-from moto import mock_aws
 
 from gdrive_sync.api import create_gdrive_resource_content
 from gdrive_sync.constants import (
@@ -26,9 +25,8 @@ from gdrive_sync.constants import (
 from gdrive_sync.factories import DriveFileFactory
 from gdrive_sync.models import DriveFile
 from gdrive_sync.utils import get_resource_name
-from main.s3_utils import get_boto3_client
 from users.factories import UserFactory
-from videos.conftest import MOCK_BUCKET_NAME, MockHttpErrorResponse, setup_s3
+from videos.conftest import MockHttpErrorResponse
 from videos.constants import (
     DESTINATION_YOUTUBE,
     YT_THUMBNAIL_IMG,
@@ -40,6 +38,7 @@ from videos.factories import VideoFactory, VideoFileFactory
 from videos.models import VideoFile
 from videos.tasks import (
     attempt_to_update_missing_transcripts,
+    backfill_caption_or_transcript_file_size,
     copy_gdrive_file,
     copy_video_resource,
     create_drivefile,
@@ -743,53 +742,42 @@ def test_mail_youtube_upload_success_trigger(mocker, youtube_status, file_status
     assert mock_mail_success.call_count == (1 if should_email else 0)
 
 
-@mock_aws
-def test_delete_s3_objects(settings):
-    """Test that s3 objects are deleted"""
-    settings.AWS_STORAGE_BUCKET_NAME = MOCK_BUCKET_NAME
+def test_delete_s3_objects(storage):
+    """Only the object with that exact key should be deleted"""
+    storage.put("biology/config/menus.yaml")
+    storage.put("biology/content/resources/biology.md")
 
-    test_files = {
-        "biology/config/_default/menus.yaml": "menu content",
-        "biology/content/resources/biology.md": "course content",
-    }
+    delete_s3_objects(key="biology/config/menus.yaml")
+    assert storage.keys() == {"biology/content/resources/biology.md"}
 
-    setup_s3(settings, test_files)
-    client = get_boto3_client("s3")
-    assert (
-        client.get_object(
-            Bucket=MOCK_BUCKET_NAME, Key="biology/config/_default/menus.yaml"
-        )
-        is not None
-    )
-    assert (
-        client.get_object(
-            Bucket=MOCK_BUCKET_NAME, Key="biology/content/resources/biology.md"
-        )
-        is not None
-    )
-    delete_s3_objects(key="biology/config/_default/menus.yaml")
-    with pytest.raises(client.exceptions.NoSuchKey):
-        assert client.get_object(
-            Bucket=MOCK_BUCKET_NAME, Key="biology/config/_default/menus.yaml"
-        )
-    assert (
-        client.get_object(
-            Bucket=MOCK_BUCKET_NAME, Key="biology/content/resources/biology.md"
-        )
-        is not None
-    )
     delete_s3_objects(key="biology/content")
-    assert (
-        client.get_object(
-            Bucket=MOCK_BUCKET_NAME, Key="biology/content/resources/biology.md"
-        )
-        is not None
-    )
+    assert storage.keys() == {"biology/content/resources/biology.md"}
+
+    # Queued tasks pass the key by position (signals) or by name (deletion_utils)
+    delete_s3_objects.delay("biology/content/resources/biology.md")
+    assert storage.keys() == set()
+
+
+def test_delete_s3_objects_as_filter(storage):
+    """Every object under the prefix should be deleted"""
+    storage.put("biology/content/resources/biology.md")
+    storage.put("chemistry/content/resources/chemistry.md")
     delete_s3_objects(key="biology/content", as_filter=True)
-    with pytest.raises(client.exceptions.NoSuchKey):
-        client.get_object(
-            Bucket=MOCK_BUCKET_NAME, Key="biology/content/resources/biology.md"
-        )
+    assert storage.keys() == {"chemistry/content/resources/chemistry.md"}
+
+
+def test_backfill_caption_or_transcript_file_size(storage):
+    """The file and its real size should be set from the metadata path"""
+    resource = WebsiteContentFactory.create(
+        type=CONTENT_TYPE_RESOURCE, metadata={"file": "/courses/a/captions.vtt"}
+    )
+    storage.put("courses/a/captions.vtt", b"WEBVTT")
+
+    backfill_caption_or_transcript_file_size.delay(resource.pk)
+
+    resource.refresh_from_db()
+    assert resource.file.name == "/courses/a/captions.vtt"
+    assert resource.metadata["file_size"] == len(b"WEBVTT")
 
 
 @pytest.mark.parametrize("update_transcript_return_value", [True, False])

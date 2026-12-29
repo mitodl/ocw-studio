@@ -10,6 +10,7 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from googleapiclient.errors import HttpError
+from smart_open.s3 import Reader
 
 from content_sync.constants import VERSION_DRAFT, VERSION_LIVE
 from users.factories import UserFactory
@@ -131,6 +132,27 @@ def test_upload_video(youtube_mocker):
     ]
     response, _ = YouTubeApi().upload_video(videofile)
     assert response == video_upload_response
+
+
+def test_upload_video_sends_the_stored_file(mocker, youtube_mocker, storage):
+    """The bytes sent to YouTube should be the video file's in S3"""
+    mocker.patch("videos.youtube.Reader", Reader)
+    videofile = VideoFileFactory()
+    storage.put(videofile.s3_key, b"video bytes")
+    insert = youtube_mocker().videos.return_value.insert
+    insert.return_value.next_chunk.return_value = (None, {"id": "M6LymW_8qVk"})
+    sent = []
+
+    def read_body(**kwargs):
+        body = kwargs["media_body"]
+        sent.append(body.getbytes(0, body.size()))
+        return mocker.DEFAULT
+
+    insert.side_effect = read_body
+
+    YouTubeApi().upload_video(videofile)
+
+    assert sent == [b"video bytes"]
 
 
 def test_upload_video_no_id(youtube_mocker):

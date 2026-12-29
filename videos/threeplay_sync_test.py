@@ -3,10 +3,12 @@
 from io import BytesIO
 
 import pytest
+from django.core.files import File
 
 from videos.threeplay_sync import (
     link_threeplay_files_as_resources,
     sync_video_captions_and_transcripts,
+    upload_to_s3,
 )
 from videos.utils import generate_s3_path
 from websites.constants import CONTENT_TYPE_RESOURCE
@@ -18,6 +20,24 @@ from websites.factories import (
 from websites.models import WebsiteContent
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.mark.parametrize(
+    ("name", "new_name"),
+    [
+        ("yt1.webvtt", "yt1_captions.webvtt"),
+        ("yt1.vtt", "yt1_captions.vtt"),
+        ("yt1.pdf", "yt1_transcript.pdf"),
+    ],
+)
+def test_upload_to_s3(storage, name, new_name):
+    """The file should be stored in the video's site, under the returned path"""
+    video = WebsiteContentFactory.create()
+
+    path = upload_to_s3(File(BytesIO(b"from 3play"), name=name), video)
+
+    assert path == f"/{video.website.s3_path}/{new_name}"
+    assert storage.contents() == {path.lstrip("/"): b"from 3play"}
 
 
 def test_sync_video_captions_and_transcripts_sets_references(mocker):
