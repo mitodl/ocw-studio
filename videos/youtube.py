@@ -19,7 +19,6 @@ from mitol.mail.api import get_message_sender
 from smart_open.s3 import Reader
 
 from content_sync.constants import VERSION_DRAFT, VERSION_LIVE
-from main.s3_utils import get_boto3_options
 from main.utils import truncate_words
 from videos.constants import (
     DESTINATION_YOUTUBE,
@@ -244,13 +243,7 @@ class YouTubeApi:
             # YouTube takes a list of tags. The string is saved to Studio.
             request_body["snippet"]["tags"] = parse_tags(merged_tags)
 
-        with Reader(
-            settings.AWS_STORAGE_BUCKET_NAME,
-            videofile.s3_key,
-            # Options, not a client: smart_open's own client retries more often,
-            # and an upload that fails to read the file is not tried again
-            client_kwargs={"S3.Client": get_boto3_options()},
-        ) as s3_stream:
+        with Reader(settings.AWS_STORAGE_BUCKET_NAME, videofile.s3_key) as s3_stream:
             request = self.client.videos().insert(
                 part=",".join(request_body.keys()),
                 body=request_body,

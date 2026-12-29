@@ -5,6 +5,7 @@ import os
 from datetime import timedelta
 from urllib.parse import urlparse
 
+import botocore
 import celery
 from django.conf import settings
 from django.db.models import F, Q
@@ -20,7 +21,7 @@ from content_sync.decorators import single_task
 from content_sync.models import ContentSyncState
 from content_sync.utils import get_extra_course_themes, get_publishable_sites
 from main.celery import app
-from main.s3_utils import S3_COPY_ERRORS, S3Bucket
+from main.s3_utils import S3Bucket
 from users.models import User
 from websites.api import (
     get_website_in_root_website_metadata,
@@ -886,7 +887,7 @@ def backpopulate_archive_videos_batch(
                             source_s3_path,
                             offline_destination_s3_path,
                         )
-                except S3_COPY_ERRORS:
+                except botocore.exceptions.ClientError:
                     error_message = f"Could not find {source_s3_path} in {bucket}"
                     log.error(error_message)  # noqa: TRY400
                     if error_messages != "":

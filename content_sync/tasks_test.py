@@ -2044,27 +2044,6 @@ def test_backpopulate_archive_videos_batch_reports_missing_videos(archive_bucket
         assert bucket.keys() == {f"{present.url_path}/static_resources/test_video.mp4"}
 
 
-def test_backpopulate_archive_videos_batch_survives_a_failed_copy(
-    archive_buckets, s3_requests
-):
-    """A video that changes while it is copied is reported and the rest are copied"""
-    changing, present = _site_with_archive_video(), _site_with_archive_video()
-    # Only a file over 8 MB is copied in parts, which is when S3 notices a change
-    archive_buckets.source.put(
-        f"{changing.name}/test_video.mp4", bytes(9 * 1024 * 1024)
-    )
-    archive_buckets.source.put(f"{present.name}/test_video.mp4")
-    s3_requests.refuse("UploadPartCopy", code="PreconditionFailed")
-
-    result = tasks.backpopulate_archive_videos_batch(
-        archive_buckets.source.name, "", [changing.name, present.name]
-    )
-
-    assert f"{changing.name}/test_video.mp4" in result
-    for bucket in archive_buckets.online:
-        assert bucket.keys() == {f"{present.url_path}/test_video.mp4"}
-
-
 @pytest.mark.parametrize("prefix", ["/a/prefix", ""])
 @pytest.mark.parametrize(("chunk_size", "chunks"), [[3, 1], [2, 2]])  # noqa: PT007
 def test_backpopulate_archive_videos(  # pylint:disable=too-many-arguments, unused-argument

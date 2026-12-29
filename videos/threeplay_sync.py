@@ -34,19 +34,16 @@ extension_map = {
     "vtt": {
         "ext": "captions",
         "file_type": "application/x-subrip",
-        "content_type": "text/vtt",
         "resource_type": "Other",
     },
     "webvtt": {
         "ext": "captions",
         "file_type": "application/x-subrip",
-        "content_type": "text/vtt",
         "resource_type": "Other",
     },
     "pdf": {
         "ext": "transcript",
         "file_type": "application/pdf",
-        "content_type": "application/pdf",
         "resource_type": "Document",
     },
 }
@@ -275,8 +272,7 @@ def sync_video_captions_and_transcripts(
 def upload_to_s3(file_content: File, video: WebsiteContent) -> str:
     """Uploads the captions/transcript file to the S3 bucket"""  # noqa: D401
     new_s3_loc = generate_s3_path(file_content, video.website)
-    file_ext = extension_map[get_file_extension(str(file_content))]
-    S3Bucket().upload(file_content, new_s3_loc, content_type=file_ext["content_type"])
+    S3Bucket().upload(file_content, new_s3_loc, public=False)
 
     return f"/{new_s3_loc}"
 

@@ -47,26 +47,35 @@ class S3Bucket:
             raise ValueError(msg)
         self.client = client or get_boto3_client("s3")
 
-    def copy(self, source_key: str, dest_key: str) -> None:
-        """Copy a file within this bucket and make the copy public"""
-        self.copy_to(self.name, source_key, dest_key)
+    def copy(self, source_key: str, dest_key: str, *, public: bool = True) -> None:
+        """Copy a file within this bucket"""
+        self.copy_to(self.name, source_key, dest_key, public=public)
 
-    def copy_to(self, bucket_name: str, source_key: str, dest_key: str) -> None:
-        """Copy a file to another bucket and make the copy public"""
+    def copy_to(
+        self, bucket_name: str, source_key: str, dest_key: str, *, public: bool = True
+    ) -> None:
+        """
+        Copy a file to another bucket.
+
+        S3 does not copy permissions, so the copy is private unless made public.
+        """
         # The managed copy works in parts, since S3 refuses to copy more than 5 GB
         # in one request. It keeps the file's content type and disposition.
         self.client.copy(
-            {"Bucket": self.name, "Key": source_key}, bucket_name, dest_key, PUBLIC_READ
+            {"Bucket": self.name, "Key": source_key},
+            bucket_name,
+            dest_key,
+            PUBLIC_READ if public else {},
         )
 
-    def move(self, source_key: str, dest_key: str) -> None:
-        """Move a file within this bucket and make it public"""
+    def move(self, source_key: str, dest_key: str, *, public: bool = True) -> None:
+        """Move a file within this bucket"""
         if source_key == dest_key:
             # S3 accepts a copy of a large file onto itself, and the delete would
             # then remove the only one
             msg = f"Cannot move {source_key} to the same key."
             raise ValueError(msg)
-        self.copy(source_key, dest_key)
+        self.copy(source_key, dest_key, public=public)
         self.delete(source_key)
 
     def delete(self, key: str) -> None:
@@ -109,14 +118,22 @@ class S3Bucket:
                 yield item["Key"]
 
     def upload(
-        self, fileobj: IO[bytes], key: str, *, content_type: str, attachment=False
+        self,
+        fileobj: IO[bytes],
+        key: str,
+        *,
+        content_type: str | None = None,
+        attachment: bool = False,
+        public: bool = True,
     ) -> None:
         """
-        Upload a public file.
+        Upload a file.
 
         An attachment is downloaded by browsers instead of opened.
         """
-        extra_args = {**PUBLIC_READ, "ContentType": content_type}
+        extra_args = {**PUBLIC_READ} if public else {}
+        if content_type:
+            extra_args["ContentType"] = content_type
         if attachment:
             extra_args["ContentDisposition"] = "attachment"
         self.client.upload_fileobj(

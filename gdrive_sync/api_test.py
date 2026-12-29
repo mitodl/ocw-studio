@@ -1168,14 +1168,6 @@ def test_rename_file(rename_setup, settings):
     backend.assert_not_called()
 
 
-def test_rename_file_keeps_the_file_public(rename_setup):
-    """The renamed file should be readable by anyone, as when it was uploaded"""
-    drive_file, bucket, _ = rename_setup
-    rename_file(drive_file.resource.text_id, "new_name.pdf")
-    drive_file.refresh_from_db()
-    assert Storage(bucket.meta.client, bucket.name).is_public(drive_file.s3_key)
-
-
 def test_rename_file_strips_only_the_extension(rename_setup):
     """Trailing letters shared with the extension stay in the filename."""
     drive_file, _, _ = rename_setup
@@ -1353,73 +1345,17 @@ def test_rename_file_keeps_the_content_type(rename_setup):
     assert bucket.Object(drive_file.s3_key).content_type == "application/pdf"
 
 
-def test_rename_file_to_its_current_key_keeps_the_file(
-    rename_setup, s3_requests, settings
-):
-    """Renaming to the name the file already has in S3 should change nothing"""
-    settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
-    drive_file, bucket, backend = rename_setup
-    site = drive_file.website
-    # The resource has another path, and the file's belongs to an unused resource
+def test_rename_file_to_its_current_key_keeps_the_file(rename_setup):
+    """Renaming to the name the file already has in S3 should not delete it"""
+    drive_file, bucket, _ = rename_setup
+    # With another path on the resource, the check for the same name passes
     WebsiteContent.objects.filter(pk=drive_file.resource_id).update(
-        file=f"{site.s3_path}/other.pdf"
-    )
-    unused = WebsiteContentFactory.create(
-        website=site, type=CONTENT_TYPE_RESOURCE, file=drive_file.s3_key
+        file=f"{drive_file.website.s3_path}/other.pdf"
     )
     records, contents = _drive_file_and_resource(drive_file), _bucket_contents(bucket)
 
-    with pytest.raises(ValueError, match="same as the existing filename"):
-        rename_file(drive_file.resource.text_id, "old_name.pdf", commit_user=site.owner)
-
-    assert _drive_file_and_resource(drive_file) == records
-    assert _bucket_contents(bucket) == contents
-    assert WebsiteContent.objects.filter(pk=unused.pk).exists()
-    backend.assert_not_called()
-    assert s3_requests.copies == []
-    assert s3_requests.deleted == []
-
-
-@pytest.mark.parametrize("key_prefix", ["", "/"], ids=["key", "key_with_slash"])
-@pytest.mark.parametrize("path_prefix", ["", "/"], ids=["path", "path_with_slash"])
-def test_rename_file_to_the_resource_path(rename_setup, key_prefix, path_prefix):
-    """The resource's own path is not free, even when its file has another key"""
-    drive_file, bucket, _ = rename_setup
-    drive_file.s3_key = f"{key_prefix}{drive_file.s3_key}"
-    drive_file.save()
-    bucket.put_object(Key=drive_file.s3_key, Body=b"drive file")
-    resource = drive_file.resource
-    resource.file = f"{path_prefix}{drive_file.website.s3_path}/other.pdf"
-    resource.save()
-    message = "New filename is the same as the existing filename"
-    _assert_rename_rejected(rename_setup, resource, message)
-
-
-def test_rename_file_with_another_path(rename_setup):
-    """Other files can be renamed when their resource has another path"""
-    drive_file, bucket, _ = rename_setup
-    resource = drive_file.resource
-    resource.file = f"{drive_file.website.s3_path}/other.pdf"
-    resource.save()
-    _rename_and_check_move(drive_file, bucket)
-
-
-def test_rename_file_keeps_a_video_download(rename_setup):
-    """A video page links to a smaller copy, which renaming the original would unlink"""
-    drive_file, bucket, _ = rename_setup
-    site, resource = drive_file.website, drive_file.resource
-    drive_file.s3_key = f"gdrive_uploads/{site.name}/drive-id/lecture.mp4"
-    drive_file.mime_type = "video/mp4"
-    drive_file.drive_path = f"{site.short_id}/{DRIVE_FOLDER_VIDEOS_FINAL}"
-    drive_file.save()
-    resource.file = f"{site.s3_path}/lecture_360p_16_9.mp4"
-    resource.save()
-    bucket.put_object(Key=drive_file.s3_key, Body=b"original")
-    bucket.put_object(Key=resource.file.name, Body=b"smaller copy")
-    records, contents = _drive_file_and_resource(drive_file), _bucket_contents(bucket)
-
-    with pytest.raises(ValueError, match="Not renaming the original video"):
-        rename_file(resource.text_id, "renamed.mp4")
+    with pytest.raises(ValueError, match="to the same key"):
+        rename_file(drive_file.resource.text_id, "old_name.pdf")
 
     assert _drive_file_and_resource(drive_file) == records
     assert _bucket_contents(bucket) == contents

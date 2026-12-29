@@ -303,9 +303,9 @@ def update_youtube_statuses(self):
 @app.task(acks_late=True)
 def delete_s3_objects(key: str):
     """
-    Delete an object from the storage bucket
+    Delete an object from the storage bucket, ignoring a refusal from S3
     """
-    S3Bucket().delete(key)
+    S3Bucket().delete_many([key])
 
 
 def _has_english_resource(resources):

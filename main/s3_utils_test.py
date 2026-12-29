@@ -108,6 +108,16 @@ def test_copy(storage, body):
     assert storage.is_public("b.mp4")
 
 
+def test_copy_and_move_without_public_access(storage):
+    """A caller can leave the new file private, even if the original is public"""
+    storage.put("a.pdf", SMALL, ACL="public-read")
+    S3Bucket().copy("a.pdf", "b.pdf", public=False)
+    S3Bucket().move("a.pdf", "c.pdf", public=False)
+    assert storage.contents() == {"b.pdf": SMALL, "c.pdf": SMALL}
+    assert not storage.is_public("b.pdf")
+    assert not storage.is_public("c.pdf")
+
+
 def test_copy_key_with_special_characters(storage):
     """Spaces, plus signs, accents and percent signs belong to the key"""
     key = "a/Größe +1 %20.pdf"
@@ -311,6 +321,14 @@ def test_upload(storage, attachment, body):
     assert headers["ContentType"] == "video/mp4"
     assert headers.get("ContentDisposition") == ("attachment" if attachment else None)
     assert storage.is_public("a.mp4")
+
+
+def test_upload_without_type_or_public_access(storage):
+    """A caller can leave both to S3's defaults"""
+    S3Bucket().upload(BytesIO(SMALL), "a.vtt", public=False)
+    assert storage.contents() == {"a.vtt": SMALL}
+    assert storage.head("a.vtt")["ContentType"] == "binary/octet-stream"
+    assert not storage.is_public("a.vtt")
 
 
 def test_upload_transfer_settings(storage, mocker):

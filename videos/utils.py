@@ -68,7 +68,8 @@ def get_content_dirpath(slug, collection_type):
 def copy_obj_s3(source_obj: WebsiteContent, dest_course: Website) -> str:
     """Copy source_obj to the S3 bucket of dest_course"""
     new_s3_path = generate_s3_path(source_obj, dest_course)
-    S3Bucket().copy(str(source_obj.file).lstrip("/"), new_s3_path)
+    source_key = str(source_obj.file).lstrip("/")
+    S3Bucket().copy(source_key, new_s3_path, public=False)
     return new_s3_path
 
 
