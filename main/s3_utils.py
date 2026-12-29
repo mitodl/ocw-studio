@@ -174,7 +174,7 @@ def get_boto3_options(extra_options=None):
         extra_options (dict): (Optional) Extra options to append
 
     Returns:
-        dict: A dictionary of options to initialize an s3 resource or client with
+        dict: A dictionary of options to initialize an s3 client with
     """  # noqa: D401
     options = {
         "aws_access_key_id": settings.AWS_ACCESS_KEY_ID,
@@ -188,27 +188,13 @@ def get_boto3_options(extra_options=None):
     return options
 
 
-def get_boto3_resource(service_type, extra_options=None):
-    """
-    Provides an S3 resource
-
-    Args:
-        service_type (string): The AWS service_type to initialize the resource with
-        extra_options (dict): (Optional) Extra options to initialize the resource with
-
-    Returns:
-        s3.ServiceResource: An S3 resource
-    """  # noqa: D401
-    return boto3.resource(service_type, **get_boto3_options(extra_options))
-
-
 def get_boto3_client(service_type, extra_options=None):
     """
     Provides an S3 client
 
     Args:
-        service_type (string): The AWS service_type to initialize the resource with
-        extra_options (dict): (Optional) Extra options to initialize the resource with
+        service_type (string): The AWS service_type to initialize the client with
+        extra_options (dict): (Optional) Extra options to initialize the client with
 
     Returns:
         s3.Client: An S3 client
