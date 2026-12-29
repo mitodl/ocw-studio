@@ -378,11 +378,6 @@ OCW_STUDIO_USE_S3 = get_bool(
     default=False,
     description="Use S3 for storage backend (required on Heroku)",
 )
-MAX_S3_GET_ITERATIONS = get_int(
-    name="MAX_S3_GET_ITERATIONS",
-    default=3,
-    description="Max retry attempts to get an S3 object",
-)
 AWS_MAX_CONCURRENT_CONNECTIONS = get_int(
     name="AWS_MAX_CONCURRENT_CONNECTIONS",
     default=10,

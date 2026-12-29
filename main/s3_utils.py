@@ -194,24 +194,3 @@ def get_boto3_client(service_type, extra_options=None):
         s3.Client: An S3 client
     """  # noqa: D401
     return boto3.client(service_type, **get_boto3_options(extra_options))
-
-
-def get_s3_object_and_read(obj, iteration=0):
-    """
-    Attempts to read S3 data, and tries again up to MAX_S3_GET_ITERATIONS if it encounters an error.
-    This helps to prevent read timeout errors from stopping sync.
-
-    Args:
-        obj (s3.ObjectSummary): The S3 ObjectSummary we are trying to read
-        iteration (int): A number tracking how many times this function has been run
-
-    Returns:
-        bytes: The contents of a json file read from S3
-    """  # noqa: D401, E501
-    try:
-        return obj.get()["Body"].read()
-    except Exception:  # pylint: disable=broad-except
-        if iteration < settings.MAX_S3_GET_ITERATIONS:
-            return get_s3_object_and_read(obj, iteration + 1)
-        else:
-            raise
