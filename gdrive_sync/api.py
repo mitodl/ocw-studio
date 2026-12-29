@@ -8,7 +8,6 @@ from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from boto3.s3.transfer import TransferConfig
 from django.conf import settings
 from django.core.management import CommandError
 from django.db import transaction
@@ -41,7 +40,7 @@ from gdrive_sync.constants import (
     WebsiteSyncStatus,
 )
 from gdrive_sync.models import DriveFile
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3Bucket
 from videos.api import create_media_convert_job
 from videos.caption_filenames import (
     CAPTIONS,
@@ -310,26 +309,15 @@ def process_file_result(
 def stream_to_s3(drive_file: DriveFile):
     """Stream a Google Drive file to S3"""
     try:
-        s3 = get_boto3_resource("s3")
-        bucket_name = settings.AWS_STORAGE_BUCKET_NAME
-        bucket = s3.Bucket(bucket_name)
+        bucket = S3Bucket()
         if not drive_file.s3_key:
             drive_file.s3_key = drive_file.get_valid_s3_key()
         drive_file.update_status(DriveFileStatus.UPLOADING)
-        extra_args = {"ContentType": drive_file.mime_type, "ACL": "public-read"}
-
-        if drive_file.mime_type.startswith("video/"):
-            extra_args["ContentDisposition"] = "attachment"
-
-        config = TransferConfig(
-            multipart_chunksize=64 * 1024 * 1024,  # 64 MB chunks
-            max_concurrency=5,
-        )
-        bucket.upload_fileobj(
-            Fileobj=GDriveStreamReader(drive_file),
-            Key=drive_file.s3_key,
-            ExtraArgs=extra_args,
-            Config=config,
+        bucket.upload(
+            GDriveStreamReader(drive_file),
+            drive_file.s3_key,
+            content_type=drive_file.mime_type,
+            attachment=drive_file.mime_type.startswith("video/"),
         )
         drive_file.update_status(DriveFileStatus.UPLOAD_COMPLETE)
     except Exception as exc:
@@ -408,9 +396,7 @@ def create_gdrive_folders(website_short_id: str) -> bool:
 
 def get_s3_content_type(key: str) -> str:
     """Return the S3 object content_type"""
-    s3 = get_boto3_resource("s3")
-    bucket = s3.Bucket(name=settings.AWS_STORAGE_BUCKET_NAME)
-    return bucket.Object(key).content_type
+    return S3Bucket().content_type(key)
 
 
 def get_resource_type(drive_file: DriveFile) -> str:
@@ -787,12 +773,14 @@ def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = Non
         msg = "New filename must include a name and an extension."
         raise ValueError(msg)
 
-    s3 = get_boto3_resource("s3")
     new_filename = basename + suffixes.lower()
     filename = Path(new_filename).stem
     df_path = df.s3_key.split("/")
     df_path[-1] = new_filename
     new_key = "/".join(df_path)
+    if new_key in (df.s3_key, str(obj.file).lstrip("/")):
+        msg = "New filename is the same as the existing filename."
+        raise ValueError(msg)
     destinations = list(
         WebsiteContent.objects.filter(file__in=[new_key, f"/{new_key}"])
     )
@@ -801,9 +789,6 @@ def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = Non
         if len(destinations) > 1 or destination.website_id != site.pk:
             holders = [(d.website.name, d.text_id) for d in destinations]
             msg = f"Destination file is shared or belongs to another website: {holders}"
-            raise ValueError(msg)
-        if destination == obj:
-            msg = "New filename is the same as the existing filename."
             raise ValueError(msg)
         dependencies = list(destination.referencing_content.all())
         if not dependencies:
@@ -836,11 +821,7 @@ def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = Non
     df.save()
     obj.save()
 
-    s3.Object(settings.AWS_STORAGE_BUCKET_NAME, new_key).copy_from(
-        ACL="public-read",
-        CopySource=settings.AWS_STORAGE_BUCKET_NAME + "/" + old_key,
-    )
-    s3.Object(settings.AWS_STORAGE_BUCKET_NAME, old_key).delete()
+    S3Bucket().move(old_key, new_key)
 
 
 def find_missing_files(

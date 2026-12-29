@@ -1168,6 +1168,14 @@ def test_rename_file(rename_setup, settings):
     backend.assert_not_called()
 
 
+def test_rename_file_keeps_the_file_public(rename_setup):
+    """The renamed file should be readable by anyone, as when it was uploaded"""
+    drive_file, bucket, _ = rename_setup
+    rename_file(drive_file.resource.text_id, "new_name.pdf")
+    drive_file.refresh_from_db()
+    assert Storage(bucket.meta.client, bucket.name).is_public(drive_file.s3_key)
+
+
 def test_rename_file_strips_only_the_extension(rename_setup):
     """Trailing letters shared with the extension stay in the filename."""
     drive_file, _, _ = rename_setup
@@ -1345,20 +1353,42 @@ def test_rename_file_keeps_the_content_type(rename_setup):
     assert bucket.Object(drive_file.s3_key).content_type == "application/pdf"
 
 
-def test_rename_file_to_its_current_key_keeps_the_file(rename_setup):
-    """Renaming to the name the file already has in S3 should not delete it"""
-    drive_file, bucket, _ = rename_setup
-    # With another path on the resource, the check for the same name passes
+def test_rename_file_to_its_current_key_keeps_the_file(
+    rename_setup, s3_requests, settings
+):
+    """Renaming to the name the file already has in S3 should change nothing"""
+    settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
+    drive_file, bucket, backend = rename_setup
+    site = drive_file.website
+    # The resource has another path, and the file's belongs to an unused resource
     WebsiteContent.objects.filter(pk=drive_file.resource_id).update(
-        file=f"{drive_file.website.s3_path}/other.pdf"
+        file=f"{site.s3_path}/other.pdf"
+    )
+    unused = WebsiteContentFactory.create(
+        website=site, type=CONTENT_TYPE_RESOURCE, file=drive_file.s3_key
     )
     records, contents = _drive_file_and_resource(drive_file), _bucket_contents(bucket)
 
-    with pytest.raises(ClientError, match="copy an object to itself"):
-        rename_file(drive_file.resource.text_id, "old_name.pdf")
+    with pytest.raises(ValueError, match="same as the existing filename"):
+        rename_file(drive_file.resource.text_id, "old_name.pdf", commit_user=site.owner)
 
     assert _drive_file_and_resource(drive_file) == records
     assert _bucket_contents(bucket) == contents
+    assert WebsiteContent.objects.filter(pk=unused.pk).exists()
+    backend.assert_not_called()
+    assert s3_requests.copies == []
+    assert s3_requests.deleted == []
+
+
+@pytest.mark.parametrize("prefix", ["", "/"], ids=["plain", "leading_slash"])
+def test_rename_file_to_the_resource_path(rename_setup, prefix):
+    """The resource's own path is not free, even when its file has another key"""
+    drive_file, _, _ = rename_setup
+    resource = drive_file.resource
+    resource.file = f"{prefix}{drive_file.website.s3_path}/other.pdf"
+    resource.save()
+    message = "New filename is the same as the existing filename"
+    _assert_rename_rejected(rename_setup, resource, message)
 
 
 @pytest.mark.parametrize("case", ["same_site", "cross_site", "other_site_only"])
