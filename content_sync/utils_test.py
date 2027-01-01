@@ -4,11 +4,9 @@ import os
 import re
 
 import pytest
-from botocore.exceptions import ClientError
 
 from content_sync.constants import (
     DEV_END,
-    DEV_ENDPOINT_URL,
     DEV_START,
     NON_DEV_END,
     NON_DEV_START,
@@ -49,9 +47,9 @@ from content_sync.utils import (
     get_publishable_sites,
     get_site_content_branch,
     is_extra_theme,
-    move_s3_object,
     strip_lines_between,
 )
+from main.constants import DEV_ENDPOINT_URL
 from websites.constants import CONTENT_TYPE_METADATA
 from websites.factories import (
     WebsiteContentFactory,
@@ -181,33 +179,6 @@ def test_get_destination_filepath(is_page_content, dirpath, filename, expected):
     )
 
 
-def test_move_s3_object(storage):
-    """A moved object should keep its content and type, and be public"""
-    storage.put("old/menus.yaml", b"menu content", ContentType="text/yaml")
-    move_s3_object("old/menus.yaml", "new/menus.yaml")
-    assert storage.keys() == {"new/menus.yaml"}
-    assert storage.read("new/menus.yaml") == b"menu content"
-    assert storage.head("new/menus.yaml")["ContentType"] == "text/yaml"
-    assert storage.is_public("new/menus.yaml")
-
-
-def test_move_s3_object_copies_large_files_in_parts(storage, s3_requests):
-    """S3 refuses to copy more than 5 GB in one request"""
-    storage.put("old/lecture.mp4", bytes(9 * 1024 * 1024))
-    move_s3_object("old/lecture.mp4", "new/lecture.mp4")
-    assert storage.keys() == {"new/lecture.mp4"}
-    assert s3_requests.calls("UploadPartCopy")
-
-
-def test_move_s3_object_keeps_the_file_when_the_copy_fails(storage, s3_requests):
-    """The original should only be deleted after a complete copy"""
-    storage.put("old/menus.yaml", b"menu content")
-    s3_requests.refuse("CopyObject")
-    with pytest.raises(ClientError):
-        move_s3_object("old/menus.yaml", "new/menus.yaml")
-    assert storage.contents() == {"old/menus.yaml": b"menu content"}
-
-
 @pytest.mark.parametrize("is_dev", [True, False])
 def test_get_common_pipeline_vars(settings, mocker, is_dev):
     """get_common_pipeline_vars should return the correct values based on environment"""
@@ -265,7 +236,7 @@ def test_get_common_pipeline_vars(settings, mocker, is_dev):
 def test_get_cli_endpoint_url(settings, mocker, is_dev):
     """get_cli_endpoint_url should return the correct value based on environment"""
     settings.AWS_S3_ENDPOINT_URL = None
-    mock_is_dev = mocker.patch("content_sync.utils.is_dev")
+    mock_is_dev = mocker.patch("main.s3_utils.is_dev")
     mock_is_dev.return_value = is_dev
     cli_endpoint_url = get_cli_endpoint_url()
     expected_cli_endpoint_url = f" --endpoint-url {DEV_ENDPOINT_URL}" if is_dev else ""
@@ -276,7 +247,7 @@ def test_get_cli_endpoint_url(settings, mocker, is_dev):
 def test_get_cli_endpoint_url_configured(settings, mocker, is_dev):
     """AWS_S3_ENDPOINT_URL should win in any environment"""
     settings.AWS_S3_ENDPOINT_URL = "http://rustfs.local-infra.svc.cluster.local:9000"
-    mock_is_dev = mocker.patch("content_sync.utils.is_dev")
+    mock_is_dev = mocker.patch("main.s3_utils.is_dev")
     mock_is_dev.return_value = is_dev
     assert get_cli_endpoint_url() == (
         " --endpoint-url http://rustfs.local-infra.svc.cluster.local:9000"

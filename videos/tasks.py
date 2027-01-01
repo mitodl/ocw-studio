@@ -32,7 +32,7 @@ from gdrive_sync.models import DriveFile
 from gdrive_sync.utils import get_gdrive_file, get_resource_name
 from main.celery import app
 from main.constants import STATUS_CREATED
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3Bucket
 from videos import threeplay_api
 from videos.constants import (
     ARCHIVE_URL_FILESIZE_TASK_RATE_LIMIT,
@@ -301,20 +301,11 @@ def update_youtube_statuses(self):
 
 
 @app.task(acks_late=True)
-def delete_s3_objects(
-    key: str,
-    as_filter: bool = False,  # noqa: FBT001, FBT002
-):  # pylint:disable=unused-argument
+def delete_s3_objects(key: str):
     """
-    Delete objects from an S3 bucket
+    Delete an object from the storage bucket, ignoring a refusal from S3
     """
-    s3 = get_boto3_resource("s3")
-    bucket = s3.Bucket(settings.AWS_STORAGE_BUCKET_NAME)
-    if not as_filter:
-        bucket.delete_objects(Delete={"Objects": [{"Key": key}]})
-    else:
-        for obj in bucket.objects.filter(Prefix=key):
-            obj.delete()
+    S3Bucket().delete_many([key])
 
 
 def _has_english_resource(resources):
@@ -742,9 +733,7 @@ def backfill_caption_or_transcript_file_size(self, resource_id: int):
             raise_missing_file_metadata_error(resource.filename)
 
         s3_key = s3_path.lstrip("/")
-        s3 = get_boto3_resource("s3")
-        s3_obj = s3.Object(settings.AWS_STORAGE_BUCKET_NAME, s3_key)
-        file_size = s3_obj.content_length
+        file_size = S3Bucket().size(s3_key)
 
         resource.file = s3_path
         resource.metadata["file_size"] = file_size

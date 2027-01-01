@@ -19,7 +19,6 @@ from mitol.mail.api import get_message_sender
 from smart_open.s3 import Reader
 
 from content_sync.constants import VERSION_DRAFT, VERSION_LIVE
-from main.s3_utils import get_boto3_client
 from main.utils import truncate_words
 from videos.constants import (
     DESTINATION_YOUTUBE,
@@ -175,11 +174,10 @@ class YouTubeApi:
     """
 
     client = None
-    s3 = None
 
     def __init__(self):
         """
-        Generate an authorized YouTube API client and S3 client
+        Generate an authorized YouTube API client
         """
         credentials = Credentials(
             settings.YT_ACCESS_TOKEN,
@@ -189,7 +187,6 @@ class YouTubeApi:
             refresh_token=settings.YT_REFRESH_TOKEN,
         )
         self.client = build("youtube", "v3", credentials=credentials)
-        self.s3 = get_boto3_client("s3")
 
     def video_status(self, video_id):
         """

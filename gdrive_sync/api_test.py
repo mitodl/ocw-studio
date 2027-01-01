@@ -1354,7 +1354,7 @@ def test_rename_file_to_its_current_key_keeps_the_file(rename_setup):
     )
     records, contents = _drive_file_and_resource(drive_file), _bucket_contents(bucket)
 
-    with pytest.raises(ClientError, match="copy an object to itself"):
+    with pytest.raises(ValueError, match="to the same key"):
         rename_file(drive_file.resource.text_id, "old_name.pdf")
 
     assert _drive_file_and_resource(drive_file) == records

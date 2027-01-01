@@ -6,7 +6,6 @@ from datetime import datetime  # noqa: TC003
 
 import celery
 from celery import chain, chord
-from django.conf import settings
 from mitol.common.utils import chunks, now_in_utc
 
 from content_sync.api import upsert_content_sync_state
@@ -22,7 +21,7 @@ from gdrive_sync.constants import (
 )
 from gdrive_sync.models import DriveFile
 from main.celery import app
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3Bucket
 from main.tasks import chord_finisher
 from websites.constants import CONTENT_TYPE_RESOURCE
 from websites.models import Website, WebsiteContent
@@ -276,8 +275,7 @@ def populate_file_sizes(  # noqa: C901
     updated_drive_files = []
     updated_contents = []
 
-    s3 = get_boto3_resource("s3")
-    bucket = s3.Bucket(settings.AWS_STORAGE_BUCKET_NAME)
+    bucket = S3Bucket()
 
     for content in website.websitecontent_set.filter(type=CONTENT_TYPE_RESOURCE):
         if not override_existing and content.metadata.get("file_size"):

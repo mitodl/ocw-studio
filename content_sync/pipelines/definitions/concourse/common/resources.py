@@ -25,8 +25,8 @@ from content_sync.pipelines.definitions.concourse.common.identifiers import (
 from content_sync.utils import (
     get_hugo_tag_regex,
     get_ocw_studio_api_url,
-    get_s3_endpoint_url,
 )
+from main.s3_utils import get_s3_endpoint_url
 from websites.constants import OCW_HUGO_THEMES_GIT
 
 

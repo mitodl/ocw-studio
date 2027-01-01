@@ -3,6 +3,7 @@
 import boto3
 import pytest
 from botocore.client import BaseClient
+from botocore.config import Config
 from botocore.exceptions import ClientError
 from moto import mock_aws
 
@@ -140,7 +141,10 @@ def make_bucket(settings):
     settings.AWS_SECRET_ACCESS_KEY = "testing"  # pragma: allowlist secret  # noqa: S105
 
     with mock_aws():
-        client = boto3.client("s3", region_name="us-east-1")
+        # moto returns the wrong checksum for a file uploaded in parts, so tests
+        # that read one back must not check it
+        config = Config(response_checksum_validation="when_required")
+        client = boto3.client("s3", region_name="us-east-1", config=config)
 
         def create(name):
             client.create_bucket(Bucket=name)

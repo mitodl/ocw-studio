@@ -7,9 +7,7 @@ import os
 import re
 from copy import deepcopy
 
-from django.conf import settings
-
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3Bucket
 from main.utils import get_dirpath_and_filename, get_file_extension, uuid_string
 from videos.constants import VIDEO_FILE_EXTENSIONS, YT_LIST_BATCH_SIZE
 from websites.models import Website, WebsiteContent, WebsiteStarter
@@ -69,11 +67,9 @@ def get_content_dirpath(slug, collection_type):
 
 def copy_obj_s3(source_obj: WebsiteContent, dest_course: Website) -> str:
     """Copy source_obj to the S3 bucket of dest_course"""
-    s3 = get_boto3_resource("s3")
     new_s3_path = generate_s3_path(source_obj, dest_course)
-    s3.Object(settings.AWS_STORAGE_BUCKET_NAME, new_s3_path).copy_from(
-        CopySource=f"{settings.AWS_STORAGE_BUCKET_NAME.rstrip('/')}/{str(source_obj.file).lstrip('/')}"
-    )
+    source_key = str(source_obj.file).lstrip("/")
+    S3Bucket().copy(source_key, new_s3_path, public=False)
     return new_s3_path
 
 

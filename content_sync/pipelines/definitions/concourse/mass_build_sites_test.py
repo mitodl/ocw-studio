@@ -9,7 +9,6 @@ from ol_concourse.lib.resource_types import (
 )
 
 from content_sync.constants import (
-    DEV_ENDPOINT_URL,
     OCW_HUGO_PRODUCTION_TAG_REGEX,
     VERSION_DRAFT,
     VERSION_LIVE,
@@ -46,6 +45,7 @@ from content_sync.pipelines.definitions.concourse.site_pipeline import (
     get_site_pipeline_definition_vars,
 )
 from content_sync.utils import get_ocw_studio_api_url, get_site_content_branch
+from main.constants import DEV_ENDPOINT_URL
 from main.utils import get_dict_list_item_by_field
 from websites.constants import OCW_HUGO_THEMES_GIT
 

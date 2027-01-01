@@ -778,14 +778,6 @@ def test_delete_s3_objects_leading_slash(storage):
     assert storage.keys() == {"courses/a/notes.pdf"}
 
 
-def test_delete_s3_objects_as_filter(storage):
-    """Every object under the prefix should be deleted"""
-    storage.put("biology/content/resources/biology.md")
-    storage.put("chemistry/content/resources/chemistry.md")
-    delete_s3_objects(key="biology/content", as_filter=True)
-    assert storage.keys() == {"chemistry/content/resources/chemistry.md"}
-
-
 def test_backfill_caption_or_transcript_file_size(storage):
     """The file and its real size should be set from the metadata path"""
     resource = WebsiteContentFactory.create(

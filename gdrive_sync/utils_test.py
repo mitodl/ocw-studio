@@ -7,6 +7,7 @@ from moto import mock_aws
 from gdrive_sync.conftest import setup_s3_test_file_bucket
 from gdrive_sync.factories import DriveFileFactory
 from gdrive_sync.utils import fetch_content_file_size, fetch_drive_file_size
+from main.s3_utils import S3Bucket
 from websites.factories import WebsiteContentFactory
 
 pytestmark = pytest.mark.django_db
@@ -23,7 +24,7 @@ def test_fetch_drive_file_size_with_key(settings):
 
     drive_file = DriveFileFactory.create(s3_key=FILE_KEY)
 
-    result = fetch_drive_file_size(drive_file, bucket)
+    result = fetch_drive_file_size(drive_file, S3Bucket(client=bucket.meta.client))
     assert result == bucket.Object(FILE_KEY).content_length
 
 
@@ -51,7 +52,7 @@ def test_fetch_content_file_size_from_s3(settings):
     contents[0].file = File(bucket.Object(FILE_KEY), name=FILE_KEY)
 
     for content in contents:
-        result = fetch_content_file_size(content, bucket)
+        result = fetch_content_file_size(content, S3Bucket(client=bucket.meta.client))
         assert result == bucket.Object(FILE_KEY).content_length
 
 

@@ -11,7 +11,6 @@ from django.db.models import Q
 from content_sync.constants import (
     DEV_DRAFT_URL,
     DEV_END,
-    DEV_ENDPOINT_URL,
     DEV_LIVE_URL,
     DEV_OCW_STUDIO_API_URL,
     DEV_START,
@@ -30,7 +29,7 @@ from content_sync.constants import (
     TARGET_OFFLINE,
     VERSION_DRAFT,
 )
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import get_s3_endpoint_url
 from main.utils import is_dev
 from websites.constants import CONTENT_TYPE_METADATA, WEBSITE_CONTENT_FILETYPE
 from websites.models import Website, WebsiteContent
@@ -100,17 +99,6 @@ def check_mandatory_settings(mandatory_settings):
         raise ImproperlyConfigured(msg)
 
 
-def move_s3_object(from_path, to_path):
-    """Move an S3 object from one path to another"""
-    s3 = get_boto3_resource("s3")
-    bucket = settings.AWS_STORAGE_BUCKET_NAME
-    extra_args = {"ACL": "public-read"}
-    s3.meta.client.copy(
-        {"Bucket": bucket, "Key": from_path}, bucket, to_path, extra_args
-    )
-    s3.Object(bucket, from_path).delete()
-
-
 def get_common_pipeline_vars():
     """Get an object with all the template vars we need in pipelines based on env"""
     pipeline_vars = {
@@ -149,22 +137,6 @@ def get_common_pipeline_vars():
             }
         )
     return pipeline_vars
-
-
-def get_s3_endpoint_url():
-    """Get the S3 endpoint pipelines should use, or None for real AWS.
-
-    AWS_S3_ENDPOINT_URL wins wherever it is set, in any environment. The
-    DEV_ENDPOINT_URL fallback is the docker-compose Minio container's static
-    IP, which only exists in that setup -- anywhere else running a local S3
-    emulator has to say where it is, or pipeline steps and resource checks
-    hang against an address that never answers.
-
-    Everything that needs the endpoint goes through here. It was previously
-    spelled out separately in four places, and fixing them one at a time meant
-    each pipeline failed in turn.
-    """
-    return settings.AWS_S3_ENDPOINT_URL or (DEV_ENDPOINT_URL if is_dev() else None)
 
 
 def get_cli_endpoint_url():

@@ -2,13 +2,14 @@ import json
 
 from django.conf import settings
 
-from content_sync.constants import DEV_ENDPOINT_URL, OCW_HUGO_PRODUCTION_TAG_REGEX
+from content_sync.constants import OCW_HUGO_PRODUCTION_TAG_REGEX
 from content_sync.pipelines.definitions.concourse.common.identifiers import (
     OCW_HUGO_THEMES_GIT_IDENTIFIER,
 )
 from content_sync.pipelines.definitions.concourse.theme_assets_pipeline import (
     ThemeAssetsPipelineDefinition,
 )
+from main.constants import DEV_ENDPOINT_URL
 from main.utils import is_dev
 
 
