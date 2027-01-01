@@ -8,7 +8,7 @@ import React, {
 import { equals } from "ramda"
 import { uniqBy } from "lodash"
 
-import SelectField, { Option } from "./SelectField"
+import SelectField, { Additional, Option } from "./SelectField"
 import { debouncedFetch } from "../../lib/api/util"
 import { useWebsite } from "../../context/Website"
 import {
@@ -75,7 +75,10 @@ export default function RelationField(props: Props): JSX.Element {
   const [options, setOptions] = useState<Option[]>(
     contentContext ? formatContentOptions(contentContext, displayField) : [],
   )
-  const [defaultOptions, setDefaultOptions] = useState<Option[]>([])
+  const [defaultPage, setDefaultPage] = useState<{
+    options: Option[]
+    additional?: Additional
+  }>({ options: [] })
   const [contentMap, setContentMap] = useState<Map<string, WebsiteContent>>(
     new Map(
       contentContext
@@ -208,7 +211,8 @@ export default function RelationField(props: Props): JSX.Element {
       const { results } = json
       const responseValues = {
         hasMore: Boolean(json.next),
-        additional: undefined,
+        // The API offset counts rows before local filters hide any options.
+        additional: { offset: offset + (results?.length ?? 0) },
       }
 
       if (results) {
@@ -264,8 +268,9 @@ export default function RelationField(props: Props): JSX.Element {
   )
 
   const loadOptions = useCallback(
-    async (inputValue: string, options: Option[]) => {
-      const response = await fetchOptions(inputValue, true, options.length)
+    async (inputValue: string, options: Option[], additional?: Additional) => {
+      const offset = additional?.offset ?? options.length
+      const response = await fetchOptions(inputValue, true, offset)
       if (response?.options) {
         setOptions((oldOptions) =>
           uniqBy([...oldOptions, ...response.options], "value"),
@@ -291,7 +296,7 @@ export default function RelationField(props: Props): JSX.Element {
         setOptions((oldOptions) =>
           uniqBy([...oldOptions, ...defaultOptions], "value"),
         )
-        setDefaultOptions(() => defaultOptions)
+        setDefaultPage(response)
       }
     }
     doFetch()
@@ -379,7 +384,8 @@ export default function RelationField(props: Props): JSX.Element {
           onChange={onChangeShim}
           options={options}
           loadOptions={loadOptions}
-          defaultOptions={defaultOptions}
+          defaultOptions={defaultPage.options}
+          defaultAdditional={defaultPage.additional}
           isOptionDisabled={isOptionDisabled}
           cacheUniques={[focusedWebsite]}
           value={selectedIds.map((id) => {
@@ -400,7 +406,8 @@ export default function RelationField(props: Props): JSX.Element {
           options={options}
           loadOptions={loadOptions}
           multiple={multiple}
-          defaultOptions={defaultOptions}
+          defaultOptions={defaultPage.options}
+          defaultAdditional={defaultPage.additional}
           isClearable={!multiple}
         />
       )}
