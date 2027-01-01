@@ -1,4 +1,4 @@
-"""Rename a Drive-backed resource on S3. Videos are not supported."""  # noqa: INP001
+"""Rename a Drive-backed resource on S3."""  # noqa: INP001
 
 from django.core.management import BaseCommand
 
@@ -7,7 +7,11 @@ from gdrive_sync.api import rename_file
 
 
 class Command(BaseCommand):
-    """Rename an S3 file and update its WebsiteContent and DriveFile records."""
+    """
+    Rename an S3 file and update its WebsiteContent and DriveFile records.
+
+    Videos, and files outside the site's own folder, are not supported.
+    """
 
     help = __doc__
 
