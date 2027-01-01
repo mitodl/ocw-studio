@@ -837,7 +837,8 @@ def rename_file(obj_text_id, obj_new_filename, *, commit_user: User | None = Non
     obj.save()
 
     s3.Object(settings.AWS_STORAGE_BUCKET_NAME, new_key).copy_from(
-        CopySource=settings.AWS_STORAGE_BUCKET_NAME + "/" + old_key
+        ACL="public-read",
+        CopySource=settings.AWS_STORAGE_BUCKET_NAME + "/" + old_key,
     )
     s3.Object(settings.AWS_STORAGE_BUCKET_NAME, old_key).delete()
 

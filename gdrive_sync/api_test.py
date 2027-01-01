@@ -1186,6 +1186,19 @@ def test_rename_file_strips_only_the_extension(rename_setup):
     assert drive_file.resource.filename == "transcript"
 
 
+def test_rename_file_keeps_the_file_public(rename_setup):
+    """The bucket policy covers only courses/, so other files need a public ACL."""
+    drive_file, bucket, _ = rename_setup
+    bucket.put_object(Key=drive_file.s3_key, Body=b"source", ACL="public-read")
+
+    rename_file(drive_file.resource.text_id, "new_name.pdf")
+
+    drive_file.refresh_from_db()
+    grants = bucket.Object(drive_file.s3_key).Acl().grants
+    readers = [g["Grantee"].get("URI") for g in grants if g["Permission"] == "READ"]
+    assert readers == ["http://acs.amazonaws.com/groups/global/AllUsers"]
+
+
 def test_rename_file_rejects_extensionless_overwrite(rename_setup, settings):
     """Reject an extensionless overwrite before syncing the deletion."""
     settings.CONTENT_SYNC_BACKEND = "content_sync.backends.github.GithubBackend"
