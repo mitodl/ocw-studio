@@ -8,33 +8,13 @@ Usage:
 """  # noqa: INP001
 
 import json
+from itertools import chain
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from django.conf import settings
-
 from main.management.commands.filter import WebsiteFilterCommand
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3Bucket
 from websites.models import Website, WebsiteContent
-
-
-def list_all_s3_keys(s3_client, bucket, prefix):
-    """
-    Retrieve all object keys from an S3 bucket using pagination.
-    """
-    all_keys = set()
-    response = s3_client.list_objects_v2(Bucket=bucket, Prefix=prefix)
-    while True:
-        if response.get("Contents"):
-            all_keys.update(item["Key"] for item in response["Contents"])
-        if response.get("IsTruncated"):
-            token = response.get("NextContinuationToken")
-            response = s3_client.list_objects_v2(
-                Bucket=bucket, Prefix=prefix, ContinuationToken=token
-            )
-        else:
-            break
-    return all_keys
 
 
 class Command(WebsiteFilterCommand):
@@ -63,7 +43,7 @@ class Command(WebsiteFilterCommand):
 
         websites = self.filter_websites(websites=Website.objects.all())
 
-        s3 = get_boto3_resource("s3")
+        bucket = S3Bucket()
         unrelated_files_by_site = {}
         self.stdout.write(
             self.style.SUCCESS(
@@ -74,7 +54,9 @@ class Command(WebsiteFilterCommand):
         self.unrelated_files_count = 0
 
         for website in websites:
-            self._process_files(website.s3_path, website, s3, unrelated_files_by_site)
+            self._process_files(
+                website.s3_path, website, bucket, unrelated_files_by_site
+            )
 
         if unrelated_files_by_site:
             self.stdout.write(
@@ -82,7 +64,9 @@ class Command(WebsiteFilterCommand):
             )
             is_delete = options.get("delete")
             if is_delete:
-                deleted_keys = self._delete_unrelated_files(s3, unrelated_files_by_site)
+                deleted_keys = bucket.delete_many(
+                    chain.from_iterable(unrelated_files_by_site.values())
+                )
                 action = "deleted"
                 result_data = deleted_keys
                 count = len(deleted_keys)
@@ -101,7 +85,7 @@ class Command(WebsiteFilterCommand):
                 self.style.WARNING("No unrelated content found in the bucket.")
             )
 
-    def _process_files(self, prefix, website, s3, unrelated_files_by_site):
+    def _process_files(self, prefix, website, bucket, unrelated_files_by_site):
         """
         Process files in the S3 bucket for a given website.
         This function retrieves all S3 keys for the specified prefix and
@@ -109,7 +93,7 @@ class Command(WebsiteFilterCommand):
         Args:
             prefix (str): The S3 prefix for the website.
             website (Website): The website object.
-            s3: The S3 resource object.
+            bucket (S3Bucket): The storage bucket.
             unrelated_files_by_site (dict): A dictionary to store unrelated files.
         """
         # Terminate the prefix with "/" so the listing does not match sibling
@@ -121,9 +105,7 @@ class Command(WebsiteFilterCommand):
         # and only excludes the colliding siblings.
         if not prefix.endswith("/"):
             prefix = f"{prefix}/"
-        s3_file_keys = list_all_s3_keys(
-            s3.meta.client, settings.AWS_STORAGE_BUCKET_NAME, prefix
-        )
+        s3_file_keys = set(bucket.keys(prefix))
         if s3_file_keys:
             normalized_website_content_files = self._filter_unrelated_files(website)
 
@@ -133,29 +115,6 @@ class Command(WebsiteFilterCommand):
             if unrelated_website_files:
                 self.unrelated_files_count += len(unrelated_website_files)
                 unrelated_files_by_site[website.name] = unrelated_website_files
-
-    def _delete_unrelated_files(self, s3, unrelated_files_by_site):
-        """
-        Delete objects using S3's delete_objects API.
-        Returns a list of keys corresponding to the objects that were deleted.
-        """
-        all_file_keys = []
-        for file_keys in unrelated_files_by_site.values():
-            all_file_keys.extend(file_keys)
-        deleted_keys = []
-        # The API supports up to 1,000 keys per request.
-        for i in range(0, len(all_file_keys), 1000):
-            chunk = all_file_keys[i : i + 1000]
-            objects_to_delete = [{"Key": key} for key in chunk]
-            delete_payload = {"Objects": objects_to_delete, "Quiet": False}
-            response = s3.meta.client.delete_objects(
-                Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-                Delete=delete_payload,
-            )
-            deleted_keys.extend(
-                item["Key"] for item in response.get("Deleted", []) if "Key" in item
-            )
-        return deleted_keys
 
     def _output_result(self, result_data, files_count, action):
         """

@@ -2,11 +2,10 @@
 
 from collections import namedtuple
 
-from botocore.exceptions import ClientError
 from django.conf import settings
 
 from main.management.commands.filter import WebsiteFilterCommand
-from main.s3_utils import get_boto3_resource
+from main.s3_utils import S3Bucket
 from main.utils import get_file_extension
 from videos.utils import get_video_base_filename, parse_caption_language_locale
 from websites.api import get_valid_new_filename
@@ -44,18 +43,6 @@ _FIELD_CONFIG = (
 # through a run (e.g. a transient S3 error) only loses the current batch's
 # work instead of every row processed so far.
 _BULK_UPDATE_BATCH_SIZE = 500
-
-
-def _load_s3_object(s3, bucket_name, key):
-    """Return the loaded S3 object, or None if it doesn't exist."""
-    obj = s3.Object(bucket_name, key)
-    try:
-        obj.load()
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] in ("404", "NoSuchKey"):
-            return None
-        raise
-    return obj
 
 
 class Command(WebsiteFilterCommand):
@@ -159,9 +146,7 @@ class Command(WebsiteFilterCommand):
         if resource is not None:
             return resource
 
-        bucket_name = settings.AWS_STORAGE_BUCKET_NAME
-        s3_object = _load_s3_object(self.s3, bucket_name, key)
-        if s3_object is None:
+        if not self.bucket.exists(key):
             self.stdout.write(
                 f"Skipping missing S3 object for "
                 f"{content.website.name}/{content.filename}: {path}"
@@ -204,7 +189,7 @@ class Command(WebsiteFilterCommand):
         # to the bare shape if there's no starter to read a schema from.
         resource_type_fields = {
             "file_type": field_config.file_type,
-            "file_size": s3_object.content_length,
+            "file_size": self.bucket.size(key),
             **dict.fromkeys(settings.RESOURCE_TYPE_FIELDS, field_config.resourcetype),
         }
         if content.website.starter is not None:
@@ -352,7 +337,7 @@ class Command(WebsiteFilterCommand):
         """Run the backfill."""
         super().handle(*args, **options)
 
-        self.s3 = get_boto3_resource("s3")
+        self.bucket = S3Bucket()
         total_updated = 0
         all_updated_website_ids = set()
         objects_to_update = []

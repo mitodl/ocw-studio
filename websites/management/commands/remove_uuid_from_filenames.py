@@ -18,7 +18,7 @@ from content_sync.management.utils import get_commit_user
 from content_sync.models import ContentSyncState
 from gdrive_sync.models import DriveFile
 from main.management.commands.filter import WebsiteFilterCommand
-from main.s3_utils import get_boto3_client
+from main.s3_utils import S3Bucket
 from websites.filename_references import (
     build_path_index,
     build_path_lookup,
@@ -723,17 +723,17 @@ def _current_files(pks):
     )
 
 
-def _delete_old_key(s3, bucket, source_key, stderr):
+def _delete_old_key(bucket, source_key, stderr):
     """Delete a renamed object's old key. A failure only leaves an orphan."""
     try:
-        s3.delete_object(Bucket=bucket, Key=source_key)
+        bucket.delete(source_key)
     except Exception as exc:  # noqa: BLE001
         # The rename is committed in the database and S3, so the old key is
         # only an orphan now. Warn and keep the success.
         stderr.write(f"Warning: failed to delete old key {source_key}: {exc!s}")
 
 
-def _execute_renames(renames, s3, stdout, stderr):
+def _execute_renames(renames, bucket, stdout, stderr):
     """
     Apply the plan: one S3 copy per source object, one transaction per row.
 
@@ -759,7 +759,7 @@ def _execute_renames(renames, s3, stdout, stderr):
         current = _current_files(int(task.pk) for key in batch for task in groups[key])
         for source_key in batch:
             done, errors = _rename_group(
-                source_key, groups[source_key], holders, current, s3, stdout, stderr
+                source_key, groups[source_key], holders, current, bucket, stdout, stderr
             )
             committed.extend(done)
             error_count += errors
@@ -770,7 +770,7 @@ def _execute_renames(renames, s3, stdout, stderr):
     )
 
 
-def _rename_group(source_key, tasks, holders, current, s3, stdout, stderr):  # noqa: PLR0913, PLR0917
+def _rename_group(source_key, tasks, holders, current, bucket, stdout, stderr):  # noqa: PLR0913, PLR0917
     """
     Rename one source object and every row that points at it.
 
@@ -780,7 +780,6 @@ def _rename_group(source_key, tasks, holders, current, s3, stdout, stderr):  # n
     holds neither key was changed after planning, e.g. by a new upload, and
     is left alone.
     """
-    bucket = settings.AWS_STORAGE_BUCKET_NAME
     target = tasks[0].new_key.lstrip("/")
     committed = [task for task in tasks if current.get(int(task.pk)) == task.new_key]
     pending = [task for task in tasks if current.get(int(task.pk)) == task.old_key]
@@ -795,12 +794,7 @@ def _rename_group(source_key, tasks, holders, current, s3, stdout, stderr):  # n
         pending = []
     if pending:
         try:
-            s3.copy_object(
-                Bucket=bucket,
-                CopySource={"Bucket": bucket, "Key": source_key},
-                Key=target,
-                ACL="public-read",
-            )
+            bucket.copy(source_key, target)
         except Exception as exc:  # noqa: BLE001
             for task in pending:
                 stderr.write(
@@ -1050,9 +1044,9 @@ def run_chunk(  # noqa: PLR0913
     summary.update(chunk=chunk_id, websites=[], incomplete=False)
     try:
         renames = [RenameTask(**assignment) for assignment in assignments]
-        s3 = get_boto3_client("s3")
+        bucket = S3Bucket()
         warnings = _LogWriter(logging.WARNING)
-        result = _execute_renames(renames, s3, _LogWriter(logging.DEBUG), warnings)
+        result = _execute_renames(renames, bucket, _LogWriter(logging.DEBUG), warnings)
         # Everything that only needs the renames happens before the patches,
         # so a chunk that fails while patching still leaves its renamed sites
         # flagged and on the list to sync.
@@ -1093,9 +1087,7 @@ def run_chunk(  # noqa: PLR0913
         )
         if not patched.errors:
             for source_key in result.deletable:
-                _delete_old_key(
-                    s3, settings.AWS_STORAGE_BUCKET_NAME, source_key, warnings
-                )
+                _delete_old_key(bucket, source_key, warnings)
     except Exception:
         log.exception("Rename chunk %s stopped early", chunk_id)
         summary["errors"] += 1
