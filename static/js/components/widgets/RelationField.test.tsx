@@ -485,6 +485,38 @@ describe("RelationField", () => {
     })
   })
 
+  it("advances past filtered rows even when the whole page is hidden", async () => {
+    fakeResponse.next = "next"
+    const omitted = new Set(
+      contentListingItems.slice(1).map((item) => item.text_id),
+    )
+    renderRelationField({ sortable: true, valuesToOmit: omitted })
+
+    await waitFor(() => {
+      expect(capturedSortableSelectProps.defaultOptions).toHaveLength(1)
+    })
+    const { defaultOptions, defaultAdditional, loadOptions } =
+      capturedSortableSelectProps
+    fakeResponse.results = contentListingItems.slice(1)
+
+    await act(async () => {
+      const page = await loadOptions("", defaultOptions, defaultAdditional)
+      expect(page.options).toEqual([])
+      expect(page.hasMore).toBe(true)
+      await loadOptions("", defaultOptions, page.additional)
+      await loadOptions("new search", [])
+    })
+
+    const offsets = debouncedFetch.mock.calls.map(([, , url]) =>
+      new URL(url, "https://example.com").searchParams.get("offset"),
+    )
+    expect(offsets).toEqual([
+      String(contentListingItems.length),
+      String(2 * contentListingItems.length - 1),
+      "0",
+    ])
+  })
+
   //
   ;[true, false].forEach((valueIsArray) => {
     it(`should omit items listed by valuesToOmit, except those already selected, when value ${

@@ -28,6 +28,7 @@ interface Props {
   onChange: (update: string[]) => void
   options: Option[]
   defaultOptions?: Option[]
+  defaultAdditional?: Additional
   name: string
   classNamePrefix?: string
   loadOptions: LoadOptions<Option, Option[], Additional | undefined>
@@ -147,6 +148,7 @@ export default function SortableSelect(props: Props) {
           options={options}
           loadOptions={loadOptions}
           defaultOptions={defaultOptions}
+          defaultAdditional={props.defaultAdditional}
           isOptionDisabled={isOptionDisabled}
           isOptionSelected={hideSelectedOptions ? isOptionSelected : undefined}
           hideSelectedOptions={hideSelectedOptions}

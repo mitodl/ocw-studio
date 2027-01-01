@@ -11,6 +11,7 @@ export interface Option {
 }
 
 export interface Additional {
+  offset?: number
   callback?: (options: Option[]) => void
 }
 
@@ -25,6 +26,7 @@ interface Props {
   loadOptions?: LoadOptions<Option, Option[], Additional | undefined>
   placeholder?: string
   defaultOptions?: Option[]
+  defaultAdditional?: Additional
   cacheUniques?: ReadonlyArray<any>
   hideSelectedOptions?: boolean
   preserveSearchText?: boolean
@@ -189,6 +191,7 @@ export default function SelectField(props: Props): JSX.Element {
         {...commonSelectOptions}
         loadOptions={loadOptions}
         defaultOptions={defaultOptions}
+        defaultAdditional={props.defaultAdditional}
         cacheUniqs={cacheUniques}
         debounceTimeout={debounceTimeout}
       />
