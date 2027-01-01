@@ -1266,6 +1266,19 @@ def test_rename_file_allows_video_type_outside_videos_folder(rename_setup):
     _rename_and_check_move(drive_file, bucket)
 
 
+def test_rename_file_rejects_file_outside_the_site_folder(rename_setup):
+    """Only the site's folder is published, so its page must not point elsewhere."""
+    drive_file, bucket, _ = rename_setup
+    site, resource = drive_file.website, drive_file.resource
+    drive_file.s3_key = f"{site.s3_path}-old/old_name.pdf"
+    drive_file.save()
+    resource.file = f"{site.s3_path}/page_name.pdf"
+    resource.save()
+    bucket.put_object(Key=drive_file.s3_key, Body=b"drive file")
+    message = f"outside {site.s3_path}/, the only folder this site publishes"
+    _assert_rename_rejected(rename_setup, resource, message)
+
+
 @pytest.mark.parametrize("case", ["same_site", "cross_site", "other_site_only"])
 def test_rename_file_shared_destination(rename_setup, case):
     """Reject a destination shared by resources or owned by another site."""

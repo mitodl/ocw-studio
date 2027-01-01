@@ -728,12 +728,19 @@ def update_sync_status(website: Website, sync_datetime: datetime):
 
 
 def _get_drive_file_to_rename(resource: WebsiteContent) -> DriveFile:
-    """Return the resource's Drive file, unless it is a video original."""
+    """Return the resource's Drive file, if its key is one the site publishes."""
     drive_file = DriveFile.objects.get(resource=resource)
     if drive_file.is_video():
         msg = (
             "Renaming videos is not supported. This would rename the original file "
             "from Google Drive, which is never published."
+        )
+        raise ValueError(msg)
+    folder = f"{resource.website.s3_path}/"
+    if not drive_file.s3_key.startswith(folder):
+        msg = (
+            f"Not renaming {drive_file.s3_key}. It is outside {folder}, "
+            "the only folder this site publishes."
         )
         raise ValueError(msg)
     return drive_file
