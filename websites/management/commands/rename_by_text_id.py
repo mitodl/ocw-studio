@@ -1,4 +1,4 @@
-"""Rename a Drive-backed resource on S3."""  # noqa: INP001
+"""Rename a Drive-backed resource on S3. Videos are not supported."""  # noqa: INP001
 
 from django.core.management import BaseCommand
 

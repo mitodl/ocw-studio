@@ -1234,22 +1234,26 @@ def _store_as_video(drive_file, bucket, *, page_file):
         bucket.put_object(Key=key, Body=key.encode())
 
 
-@pytest.mark.parametrize("transcoded", [True, False])
-def test_rename_file_rejects_video(rename_setup, transcoded):
-    """A video original is never published, so its page must not point to it."""
+@pytest.mark.parametrize("page_file", ["copy", "original", "none"])
+def test_rename_file_rejects_video(rename_setup, page_file):
+    """Reject a video before, during and after transcoding, and change nothing."""
     drive_file, bucket, _ = rename_setup
-    resource = drive_file.resource
-    copy = f"{drive_file.website.s3_path}/lecture_360p_16_9.mp4"
-    _store_as_video(drive_file, bucket, page_file=copy if transcoded else "")
+    site, resource = drive_file.website, drive_file.resource
+    page_file = {
+        "copy": f"{site.s3_path}/lecture_360p_16_9.mp4",
+        "original": f"gdrive_uploads/{site.name}/{drive_file.file_id}/lecture.mp4",
+        "none": "",
+    }[page_file]
+    _store_as_video(drive_file, bucket, page_file=page_file)
     original_key, contents = drive_file.s3_key, _bucket_contents(bucket)
 
-    with pytest.raises(ValueError, match="Renaming videos is not supported"):
+    with pytest.raises(ValueError, match="This would rename the original file"):
         rename_file(resource.text_id, "renamed.mp4")
 
     drive_file.refresh_from_db()
     resource.refresh_from_db()
     assert drive_file.s3_key == original_key
-    assert resource.file.name == (copy if transcoded else "")
+    assert resource.file.name == page_file
     assert _bucket_contents(bucket) == contents
 
 

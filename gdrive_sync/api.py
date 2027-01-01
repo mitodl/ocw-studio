@@ -732,8 +732,8 @@ def _get_drive_file_to_rename(resource: WebsiteContent) -> DriveFile:
     drive_file = DriveFile.objects.get(resource=resource)
     if drive_file.is_video():
         msg = (
-            "Renaming videos is not supported. The page uses a transcoded copy, "
-            "and the original file from Google Drive is never published."
+            "Renaming videos is not supported. This would rename the original file "
+            "from Google Drive, which is never published."
         )
         raise ValueError(msg)
     return drive_file
