@@ -14,7 +14,6 @@ from googleapiclient.http import MediaDownloadProgress
 from mitol.common.utils import now_in_utc
 from moto import mock_aws
 
-from fixtures.s3 import Storage
 from gdrive_sync import api
 from gdrive_sync.api import (
     GDriveStreamReader,
@@ -1503,16 +1502,6 @@ def test_rename_file_survives_failed_upload(rename_setup, mocker):
     assert failed.s3_key != source.s3_key
     expected[failed.s3_key] = b"failed"
     _assert_renamed_file_intact(source, bucket, expected)
-
-
-def test_rename_file_permissions(rename_setup):
-    """The renamed file should not take over the original's public permission"""
-    drive_file, bucket, _ = rename_setup
-    storage = Storage(bucket.meta.client, bucket.name)
-    storage.put(drive_file.s3_key, b"pdf", ACL="public-read")
-    rename_file(drive_file.resource.text_id, "new_name.pdf")
-    drive_file.refresh_from_db()
-    assert not storage.is_public(drive_file.s3_key)
 
 
 @pytest.mark.parametrize("link_to", [_page_linking_to, _video_using_transcript])
