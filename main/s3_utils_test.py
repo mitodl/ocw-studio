@@ -46,3 +46,12 @@ def test_boto3_options_no_endpoint_outside_dev(settings):
     settings.ENVIRONMENT = "production"
     settings.AWS_S3_ENDPOINT_URL = None
     assert "endpoint_url" not in get_boto3_options()
+
+
+def test_boto3_options_use_configured_credentials(settings):
+    """Studio should use its own AWS keys, not whatever boto3 finds"""
+    settings.AWS_ACCESS_KEY_ID = "studio-key"
+    settings.AWS_SECRET_ACCESS_KEY = "studio-secret"  # pragma: allowlist secret  # noqa: S105
+    options = get_boto3_options()
+    assert options["aws_access_key_id"] == settings.AWS_ACCESS_KEY_ID
+    assert options["aws_secret_access_key"] == settings.AWS_SECRET_ACCESS_KEY

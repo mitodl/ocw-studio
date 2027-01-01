@@ -17,7 +17,9 @@ from django.test.utils import CaptureQueriesContext
 
 from content_sync.backends.github import GithubBackend
 from content_sync.models import ContentSyncState
+from fixtures.s3 import source_key
 from gdrive_sync.factories import DriveFileFactory
+from main.s3_utils import get_boto3_client
 from users.factories import UserFactory
 from websites import tasks
 from websites.constants import CONTENT_TYPE_RESOURCE
@@ -66,25 +68,30 @@ def _contested_trio(website, name="1.jpg", directory=None):
     return directory, rows
 
 
+COPIED = {"CopyObjectResult": {}}
+
+
 def _fail_copy_for(*source_keys):
-    """Build a copy_object side effect that raises only for *source_keys*."""
+    """Build a CopyObject handler that raises only for *source_keys*."""
     blocked = {key.lstrip("/") for key in source_keys}
 
-    def copy_object(**kwargs):
-        if kwargs["CopySource"]["Key"] in blocked:
+    def copy_object(params):
+        if source_key(params["CopySource"]) in blocked:
             msg = "copy failed"
             raise RuntimeError(msg)
-        return {}
+        return COPIED
 
     return copy_object
 
 
 @pytest.fixture
-def mock_s3(mocker):
-    """Mock S3 client used by the command."""
-    return mocker.patch(
-        "websites.management.commands.remove_uuid_from_filenames.get_boto3_client"
-    )
+def mock_s3(settings, s3_requests):
+    """Answer the command's S3 requests, so tests need no stored objects."""
+    settings.AWS_STORAGE_BUCKET_NAME = "storage-bucket"
+    s3_requests.on("HeadObject", lambda _: {"ContentLength": 1, "ETag": '"etag"'})
+    s3_requests.on("CopyObject", lambda _: COPIED)
+    s3_requests.on("DeleteObject", lambda _: {})
+    return s3_requests
 
 
 # ---------------------------------------------------------------------------
@@ -162,7 +169,7 @@ def test_strip_uuid_prefix(filename, expected_result):
     assert strip_uuid_prefix(filename) == expected_result
 
 
-def test_renames_file_with_uuid_prefix(settings, mock_s3):
+def test_renames_file_with_uuid_prefix(mock_s3):
     """Files whose basename starts with a 32-char hex UUID prefix are renamed in S3 and in the DB."""
     website = WebsiteFactory.create()
     old_key = f"sites/{website.name}/{UUID_PREFIX}_document.pdf"
@@ -171,21 +178,17 @@ def test_renames_file_with_uuid_prefix(settings, mock_s3):
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
-    mock_s3_client = mock_s3.return_value
-    mock_s3_client.copy_object.assert_called_once_with(
-        Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-        CopySource={"Bucket": settings.AWS_STORAGE_BUCKET_NAME, "Key": old_key},
-        Key=expected_new_key,
-        ACL="public-read",
-    )
-    mock_s3_client.delete_object.assert_called_once_with(
-        Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-        Key=old_key,
-    )
-    # copy_object must precede delete_object — data-safe ordering invariant.
-    call_names = [c[0] for c in mock_s3_client.mock_calls]
-    assert call_names.index("copy_object") < call_names.index("delete_object"), (
-        "copy_object must be called before delete_object"
+    assert mock_s3.copies == [(old_key, expected_new_key)]
+    (copy,) = mock_s3.calls("CopyObject")
+    assert copy["Bucket"] == copy["CopySource"]["Bucket"] == "storage-bucket"
+    assert copy["ACL"] == "public-read"
+    assert mock_s3.deleted == [old_key]
+    (delete,) = mock_s3.calls("DeleteObject")
+    assert delete["Bucket"] == "storage-bucket"
+    # The copy must precede the delete — data-safe ordering invariant.
+    operations = [operation for operation, _ in mock_s3.log]
+    assert operations.index("CopyObject") < operations.index("DeleteObject"), (
+        "the copy must be sent before the delete"
     )
     content.refresh_from_db()
     assert str(content.file) == expected_new_key
@@ -233,7 +236,7 @@ def test_skips_file_without_uuid_prefix(mock_s3):
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
-    mock_s3.return_value.copy_object.assert_not_called()
+    assert mock_s3.copies == []
     content.refresh_from_db()
     assert str(content.file) == plain_key
 
@@ -247,7 +250,7 @@ def test_skips_file_with_empty_name_after_uuid_strip(mock_s3):
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
-    mock_s3.return_value.copy_object.assert_not_called()
+    assert mock_s3.copies == []
     content.refresh_from_db()
     assert str(content.file) == empty_result_key
 
@@ -265,9 +268,7 @@ def test_renames_to_a_suffix_when_the_name_is_held(mock_s3):
 
     source.refresh_from_db()
     assert str(source.file) == f"sites/{website.name}/notes-2.txt"
-    copy = mock_s3.return_value.copy_object
-    copy.assert_called_once()
-    assert copy.call_args.kwargs["Key"] == f"sites/{website.name}/notes-2.txt"
+    assert mock_s3.copies == [(old_key, f"sites/{website.name}/notes-2.txt")]
 
 
 def test_renames_every_source_that_wants_the_same_name(mock_s3):
@@ -287,7 +288,7 @@ def test_renames_every_source_that_wants_the_same_name(mock_s3):
     content_b.refresh_from_db()
     assert str(content_a.file) == f"sites/{website.name}/report.pdf"
     assert str(content_b.file) == f"sites/{website.name}/report-2.pdf"
-    assert mock_s3.return_value.copy_object.call_count == 2
+    assert len(mock_s3.copies) == 2
 
 
 def test_dry_run_makes_no_changes(tmp_path, mock_s3):
@@ -303,8 +304,8 @@ def test_dry_run_makes_no_changes(tmp_path, mock_s3):
         output=str(tmp_path / "plan.csv"),
     )
 
-    mock_s3.return_value.copy_object.assert_not_called()
-    mock_s3.return_value.delete_object.assert_not_called()
+    assert mock_s3.copies == []
+    assert mock_s3.deleted == []
     content.refresh_from_db()
     assert str(content.file) == old_key
 
@@ -388,7 +389,7 @@ def test_filter_limits_to_specified_website(mock_s3):
 
     call_command("remove_uuid_from_filenames", filter=website_a.name)
 
-    assert mock_s3.return_value.copy_object.call_count == 1
+    assert len(mock_s3.copies) == 1
     content_a.refresh_from_db()
     assert str(content_a.file) == f"sites/{website_a.name}/file.pdf"
     content_b.refresh_from_db()
@@ -406,14 +407,11 @@ def test_s3_error_is_reported_and_does_not_abort(mock_s3):
         website=website, file=succeeding_key
     )
 
-    mock_s3.return_value.copy_object.side_effect = [
-        Exception("S3 unavailable"),
-        None,
-    ]
+    mock_s3.on("CopyObject", _fail_copy_for(failing_key))
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
-    assert mock_s3.return_value.copy_object.call_count == 2
+    assert len(mock_s3.copies) == 2
     failing_content.refresh_from_db()
     assert str(failing_content.file) == failing_key
     succeeding_content.refresh_from_db()
@@ -439,7 +437,7 @@ def test_s3_error_does_not_dirty_website_or_patch_metadata(mock_s3):
     Website.objects.filter(uuid=website.uuid).update(
         has_unpublished_live=False, has_unpublished_draft=False
     )
-    mock_s3.return_value.copy_object.side_effect = Exception("S3 unavailable")
+    mock_s3.on("CopyObject", _fail_copy_for(captions_old))
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
@@ -475,7 +473,7 @@ def test_metadata_not_patched_for_a_failed_captions_rename(mock_s3):
             },
         },
     )
-    mock_s3.return_value.copy_object.side_effect = _fail_copy_for(captions_old)
+    mock_s3.on("CopyObject", _fail_copy_for(captions_old))
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
@@ -502,7 +500,7 @@ def test_delete_object_failure_still_records_rename(mock_s3):
     Website.objects.filter(uuid=website.uuid).update(
         has_unpublished_live=False, has_unpublished_draft=False
     )
-    mock_s3.return_value.delete_object.side_effect = Exception("Delete failed")
+    mock_s3.refuse("DeleteObject")
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
@@ -529,16 +527,17 @@ def test_conflict_detection_normalizes_leading_slash(mock_s3):
     WebsiteContentFactory.create(website=website, file=existing_key)
     # Source has a leading slash and UUID prefix — would rename to /courses/.../doc.pdf.
     # After lstrip normalization, this is the same S3 key as existing_key.
-    source_key = f"/courses/{website.name}/{UUID_PREFIX}_doc.pdf"
-    WebsiteContentFactory.create(website=website, file=source_key)
-    source = WebsiteContent.objects.get(file=source_key)
+    source_key_db = f"/courses/{website.name}/{UUID_PREFIX}_doc.pdf"
+    WebsiteContentFactory.create(website=website, file=source_key_db)
+    source = WebsiteContent.objects.get(file=source_key_db)
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
     source.refresh_from_db()
     assert str(source.file) == f"/courses/{website.name}/doc-2.pdf"
-    copy = mock_s3.return_value.copy_object
-    assert copy.call_args.kwargs["Key"] == f"courses/{website.name}/doc-2.pdf"
+    assert mock_s3.copies == [
+        (source_key_db.lstrip("/"), f"courses/{website.name}/doc-2.pdf")
+    ]
 
 
 def test_marks_website_dirty_after_rename(mock_s3):
@@ -612,7 +611,7 @@ def test_patches_video_metadata_captions_and_transcript(mock_s3):
     )
 
 
-def test_renames_file_with_leading_slash_normalizes_s3_key(settings, mock_s3):
+def test_renames_file_with_leading_slash_normalizes_s3_key(mock_s3):
     """content.file paths with a leading slash are stripped before S3 operations."""
     website = WebsiteFactory.create()
     # Legacy courses/ content stores file paths with a leading slash in the DB.
@@ -623,17 +622,8 @@ def test_renames_file_with_leading_slash_normalizes_s3_key(settings, mock_s3):
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
-    mock_s3_client = mock_s3.return_value
-    mock_s3_client.copy_object.assert_called_once_with(
-        Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-        CopySource={"Bucket": settings.AWS_STORAGE_BUCKET_NAME, "Key": expected_s3_old},
-        Key=expected_s3_new,
-        ACL="public-read",
-    )
-    mock_s3_client.delete_object.assert_called_once_with(
-        Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-        Key=expected_s3_old,
-    )
+    assert mock_s3.copies == [(expected_s3_old, expected_s3_new)]
+    assert mock_s3.deleted == [expected_s3_old]
     content.refresh_from_db()
     # DB value preserves the original leading-slash format; only UUID prefix stripped.
     assert str(content.file) == f"/courses/{website.name}/ch8.pdf"
@@ -779,7 +769,7 @@ def test_does_not_patch_gallery_for_a_failed_rename(mock_s3):
     WebsiteContentFactory.create(website=website, file=old_key)
     original_markdown = f'{{{{< image-gallery-item href="{UUID_PREFIX}_photo.jpg" text="a caption" >}}}}'
     gallery = WebsiteContentFactory.create(website=website, markdown=original_markdown)
-    mock_s3.return_value.copy_object.side_effect = _fail_copy_for(old_key)
+    mock_s3.on("CopyObject", _fail_copy_for(old_key))
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
@@ -1192,7 +1182,7 @@ def test_skip_sync_suppresses_the_sync_task(settings, mock_s3, mock_sync):
 
     call_command("remove_uuid_from_filenames", filter=website.name, skip_sync=True)
 
-    mock_s3.return_value.copy_object.assert_called_once()
+    assert len(mock_s3.copies) == 1
     mock_sync.assert_not_called()
 
 
@@ -1210,7 +1200,7 @@ def test_dry_run_never_triggers_sync(settings, tmp_path, mock_s3, mock_sync):
     )
 
     assert output_file.is_file()
-    mock_s3.return_value.copy_object.assert_not_called()
+    assert mock_s3.copies == []
     mock_sync.assert_not_called()
 
 
@@ -1221,7 +1211,7 @@ def test_no_sync_without_a_content_sync_backend(settings, mock_s3, mock_sync):
 
     call_command("remove_uuid_from_filenames", filter=website.name)
 
-    mock_s3.return_value.copy_object.assert_called_once()
+    assert len(mock_s3.copies) == 1
     mock_sync.assert_not_called()
 
 
@@ -1486,11 +1476,7 @@ def test_contested_files_are_each_copied_to_their_own_name(mock_s3):
 
     drive_file.refresh_from_db()
     assert drive_file.s3_key == f"{directory}/1-3.jpg"
-    copies = {
-        call.kwargs["CopySource"]["Key"]: call.kwargs["Key"]
-        for call in mock_s3.return_value.copy_object.call_args_list
-    }
-    assert copies == {
+    assert dict(mock_s3.copies) == {
         f"{directory}/{UUID_A}_1.jpg": f"{directory}/1.jpg",
         f"{directory}/{UUID_B}_1.jpg": f"{directory}/1-2.jpg",
         f"{directory}/{UUID_C}_1.jpg": f"{directory}/1-3.jpg",
@@ -1509,8 +1495,8 @@ def test_a_shared_object_is_copied_and_deleted_once(mock_s3):
         "remove_uuid_from_filenames", filter=f"{first_site.name},{second_site.name}"
     )
 
-    assert mock_s3.return_value.copy_object.call_count == 1
-    assert mock_s3.return_value.delete_object.call_count == 1
+    assert len(mock_s3.copies) == 1
+    assert len(mock_s3.deleted) == 1
     first.refresh_from_db()
     second.refresh_from_db()
     assert str(first.file) == f"courses/{first_site.name}/doc.pdf"
@@ -1538,7 +1524,7 @@ def test_a_shared_object_is_kept_while_any_row_still_points_at_it(mocker, mock_s
         "remove_uuid_from_filenames", filter=f"{first_site.name},{second_site.name}"
     )
 
-    mock_s3.return_value.delete_object.assert_not_called()
+    assert mock_s3.deleted == []
     first.refresh_from_db()
     second.refresh_from_db()
     assert str(first.file) == f"courses/{first_site.name}/doc.pdf"
@@ -1555,9 +1541,9 @@ def test_a_target_taken_after_planning_skips_its_group(mock_s3):
     WebsiteContentFactory.create(website=website, file=f"sites/{website.name}/doc.pdf")
     stderr = StringIO()
 
-    result = _execute_renames(renames, mock_s3.return_value, StringIO(), stderr)
+    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), stderr)
 
-    mock_s3.return_value.copy_object.assert_not_called()
+    assert mock_s3.copies == []
     assert result.committed == []
     assert result.error_count == 1
     assert "taken after planning" in stderr.getvalue()
@@ -1867,7 +1853,7 @@ def test_dry_run_changes_no_references(tmp_path, mock_s3):
     )
     assert after == before
     assert Website.objects.get(pk=website.pk).metadata == site_before
-    mock_s3.return_value.copy_object.assert_not_called()
+    assert mock_s3.copies == []
 
 
 def test_a_row_already_on_its_new_key_is_not_copied_again(mock_s3):
@@ -1878,10 +1864,10 @@ def test_a_row_already_on_its_new_key_is_not_copied_again(mock_s3):
     renames, _ = _collect_renames(_files_in(website))
     WebsiteContent.objects.filter(pk=content.pk).update(file=renames[0].new_key)
 
-    result = _execute_renames(renames, mock_s3.return_value, StringIO(), StringIO())
+    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), StringIO())
 
-    mock_s3.return_value.copy_object.assert_not_called()
-    mock_s3.return_value.delete_object.assert_not_called()
+    assert mock_s3.copies == []
+    assert mock_s3.deleted == []
     assert result.deletable == [old_key]
     assert [task.pk for task in result.committed] == [str(content.pk)]
     assert result.error_count == 0
@@ -1898,9 +1884,9 @@ def test_a_partly_committed_shared_object_finishes_the_pending_row(mock_s3):
     new_key = renames[0].new_key
     WebsiteContent.objects.filter(pk=first.pk).update(file=new_key)
 
-    result = _execute_renames(renames, mock_s3.return_value, StringIO(), StringIO())
+    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), StringIO())
 
-    assert mock_s3.return_value.copy_object.call_count == 1
+    assert len(mock_s3.copies) == 1
     assert result.deletable == [key]
     second.refresh_from_db()
     assert str(second.file) == new_key
@@ -2089,12 +2075,12 @@ def test_running_a_chunk_twice_gives_the_same_end_state(mock_s3):
     (chunk,), _ = plan_job([str(website.uuid)], chunk_size=500)
 
     first = run_chunk(0, *chunk)
-    copies = mock_s3.return_value.copy_object.call_count
+    copies = len(mock_s3.copies)
     page.refresh_from_db()
     patched = page.markdown
     second = run_chunk(0, *chunk)
 
-    assert mock_s3.return_value.copy_object.call_count == copies
+    assert len(mock_s3.copies) == copies
     page.refresh_from_db()
     assert page.markdown == patched == f"[c](/{directory}/1-3.jpg)"
     assert first["markdown_links"] == [page.pk]
@@ -2241,7 +2227,7 @@ def test_a_chunk_redelivered_after_its_renames_still_patches_them(mock_s3):
 
     run_chunk(0, *chunk)
 
-    mock_s3.return_value.copy_object.assert_not_called()
+    assert mock_s3.copies == []
     page.refresh_from_db()
     assert page.markdown == f"[c](/{directory}/1-3.jpg)"
 
@@ -2329,7 +2315,7 @@ def test_a_live_run_queues_the_job_and_returns(mocker, mock_s3, settings):
     delay.assert_called_once_with(
         [str(website.uuid)], 50, skip_sync=False, commit_user_id=operator.pk
     )
-    mock_s3.return_value.copy_object.assert_not_called()
+    assert mock_s3.copies == []
     assert "Queued rename job" in stdout.getvalue()
 
 
@@ -2368,9 +2354,9 @@ def test_a_row_replaced_after_planning_is_left_alone(mock_s3):
     replaced = f"sites/{website.name}/{UUID_B}_new.pdf"
     WebsiteContent.objects.filter(pk=content.pk).update(file=replaced)
 
-    result = _execute_renames(renames, mock_s3.return_value, StringIO(), StringIO())
+    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), StringIO())
 
-    mock_s3.return_value.copy_object.assert_not_called()
+    assert mock_s3.copies == []
     assert result.deletable == []
     content.refresh_from_db()
     assert str(content.file) == replaced
@@ -2378,7 +2364,7 @@ def test_a_row_replaced_after_planning_is_left_alone(mock_s3):
     assert result.error_count == 1
 
 
-def test_a_row_replaced_during_the_copy_keeps_its_new_file(mock_s3):
+def test_a_row_replaced_during_the_copy_keeps_its_new_file(mocker, mock_s3):
     """The commit only matches the old key, so a racing upload is not reverted."""
     website = WebsiteFactory.create()
     old_key = f"sites/{website.name}/{UUID_A}_doc.pdf"
@@ -2386,13 +2372,18 @@ def test_a_row_replaced_during_the_copy_keeps_its_new_file(mock_s3):
     renames, _ = _collect_renames(_files_in(website))
     replaced = f"sites/{website.name}/{UUID_B}_new.pdf"
 
-    def copy_object(**kwargs):
-        WebsiteContent.objects.filter(pk=content.pk).update(file=replaced)
+    commit_row = command_module._commit_row  # noqa: SLF001
 
-    mock_s3.return_value.copy_object.side_effect = copy_object
+    # The copy may run in another thread, whose connection cannot see this row,
+    # so replace the file as soon as the copy is done instead.
+    def replace_then_commit(*args):
+        WebsiteContent.objects.filter(pk=content.pk).update(file=replaced)
+        return commit_row(*args)
+
+    mocker.patch.object(command_module, "_commit_row", side_effect=replace_then_commit)
     stderr = StringIO()
 
-    result = _execute_renames(renames, mock_s3.return_value, StringIO(), stderr)
+    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), stderr)
 
     content.refresh_from_db()
     assert str(content.file) == replaced
@@ -2642,9 +2633,9 @@ def test_a_shared_object_partly_committed_and_partly_changed_is_kept(mock_s3):
         file=f"courses/{second_site.name}/{UUID_B}_new.pdf"
     )
 
-    result = _execute_renames(renames, mock_s3.return_value, StringIO(), StringIO())
+    result = _execute_renames(renames, get_boto3_client("s3"), StringIO(), StringIO())
 
-    mock_s3.return_value.copy_object.assert_not_called()
+    assert mock_s3.copies == []
     assert result.deletable == []
     assert [task.pk for task in result.committed] == [str(first.pk)]
     assert result.error_count == 1
@@ -2733,14 +2724,14 @@ def test_old_keys_wait_until_the_chunk_patched_its_references(mocker, mock_s3):
 
     assert first["incomplete"] is True
     assert first["markdown_links"] == [earlier_patch.pk]
-    mock_s3.return_value.delete_object.assert_not_called()
+    assert mock_s3.deleted == []
 
     patcher.side_effect = real_patch
     second = run_chunk(0, *chunk, previous_summary=first)
 
     assert second["incomplete"] is False
     assert second["markdown_links"] == [page.pk, earlier_patch.pk]
-    assert mock_s3.return_value.delete_object.call_count == 3
+    assert len(mock_s3.deleted) == 3
     page.refresh_from_db()
     assert page.markdown == f"[c](/{directory}/1-3.jpg)"
 

@@ -5,13 +5,14 @@ from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 
+import boto3
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
+from django.db import DatabaseError
 from googleapiclient.http import MediaDownloadProgress
 from mitol.common.utils import now_in_utc
 from moto import mock_aws
-from requests import HTTPError
 
 from gdrive_sync import api
 from gdrive_sync.api import (
@@ -44,7 +45,6 @@ from gdrive_sync.constants import (
 )
 from gdrive_sync.factories import DriveFileFactory
 from gdrive_sync.models import DriveFile
-from main.s3_utils import get_boto3_resource
 from users.factories import UserFactory
 from videos.constants import VideoJobStatus, VideoStatus
 from videos.factories import VideoFactory, VideoJobFactory
@@ -143,14 +143,19 @@ def test_get_parent_tree(mock_service):
     ]
 
 
+@pytest.fixture
+def drive_download(mocker):
+    """Stand in for the file's download from Google Drive"""
+    return mocker.patch(
+        "gdrive_sync.api.GDriveStreamReader",
+        side_effect=lambda _: BytesIO(b"from drive"),
+    )
+
+
 @pytest.mark.parametrize("is_video", [True, False])
 @pytest.mark.parametrize("current_s3_key", [None, "courses/website/current-file.png"])
-def test_stream_to_s3(settings, mocker, is_video, current_s3_key):
-    """stream_to_s3 should make expected drive api and S3 upload calls"""
-    settings.ENVIRONMENT = "test"
-    mock_download = mocker.patch("gdrive_sync.api.GDriveStreamReader")
-    mock_boto3 = mocker.patch("main.s3_utils.boto3")
-    mock_bucket = mock_boto3.resource.return_value.Bucket.return_value
+def test_stream_to_s3(settings, storage, drive_download, is_video, current_s3_key):
+    """stream_to_s3 should store the Drive file publicly, with its type"""
     drive_file = DriveFileFactory.create(
         name="A (Test) File!.ext",
         s3_key=current_s3_key,
@@ -168,44 +173,39 @@ def test_stream_to_s3(settings, mocker, is_video, current_s3_key):
             f"{drive_file.s3_prefix}/{drive_file.website.name}/a-test-file.ext"
         )
 
-    if is_video:
-        expected_extra_args = {
-            "ContentType": drive_file.mime_type,
-            "ACL": "public-read",
-            "ContentDisposition": "attachment",
-        }
-    else:
-        expected_extra_args = {
-            "ContentType": drive_file.mime_type,
-            "ACL": "public-read",
-        }
-
-    mock_bucket.upload_fileobj.assert_called_with(
-        Fileobj=mocker.ANY,
-        Key=expected_key,
-        ExtraArgs=expected_extra_args,
-        Config=mocker.ANY,
-    )
-    mock_download.assert_called_once_with(drive_file)
+    assert storage.contents() == {expected_key: b"from drive"}
+    headers = storage.head(expected_key)
+    assert headers["ContentType"] == drive_file.mime_type
+    assert headers.get("ContentDisposition") == ("attachment" if is_video else None)
+    assert storage.is_public(expected_key)
+    drive_download.assert_called_once_with(drive_file)
     drive_file.refresh_from_db()
     assert drive_file.status == DriveFileStatus.UPLOAD_COMPLETE
     assert drive_file.s3_key == expected_key
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("fail_at", ["bucket", "upload"])
-def test_stream_to_s3_error_marks_failed(settings, mocker, fail_at):
+def test_stream_to_s3_transfer_settings(storage, drive_download, mocker):
+    """Large files should go up in 64 MB parts, five at a time"""
+    transfer_manager = mocker.spy(boto3.s3.inject, "create_transfer_manager")
+    api.stream_to_s3(DriveFileFactory.create(status=DriveFileStatus.CREATED))
+    config = transfer_manager.call_args.args[1]
+    assert config.multipart_chunksize == 64 * 1024 * 1024
+    assert config.max_request_concurrency == 5
+
+
+@pytest.mark.parametrize("fail_at", ["client", "upload"])
+def test_stream_to_s3_error_marks_failed(
+    storage, s3_requests, drive_download, mocker, fail_at
+):
     """Task should mark DriveFile status as UPLOAD_FAILED and raise if S3 upload errors occur."""
-    settings.ENVIRONMENT = "test"
-    mocker.patch("gdrive_sync.api.GDriveStreamReader")
-    mock_boto3 = mocker.patch("main.s3_utils.boto3")
-    if fail_at == "bucket":
-        mock_boto3.resource.return_value.Bucket.side_effect = HTTPError()
+    if fail_at == "client":
+        mocker.patch(
+            "botocore.session.Session.create_client", side_effect=BotoCoreError()
+        )
     else:
-        mock_bucket = mock_boto3.resource.return_value.Bucket.return_value
-        mock_bucket.upload_fileobj.side_effect = HTTPError()
+        s3_requests.refuse("PutObject")
     drive_file = DriveFileFactory.create(status=DriveFileStatus.CREATED)
-    with pytest.raises(HTTPError):
+    with pytest.raises((BotoCoreError, ClientError)):
         api.stream_to_s3(drive_file)
 
     drive_file.refresh_from_db()
@@ -313,7 +313,6 @@ def test_create_gdrive_folders(  # pylint:disable=too-many-locals,too-many-argum
         )
 
 
-@mock_aws
 @pytest.mark.parametrize(
     ("filename", "in_file_dir", "mimetype", "expected_type"),
     [
@@ -333,18 +332,10 @@ def test_create_gdrive_folders(  # pylint:disable=too-many-locals,too-many-argum
     ],
 )
 def test_get_resource_type(
-    settings, in_file_dir, filename, mimetype, expected_type
+    storage, in_file_dir, filename, mimetype, expected_type
 ) -> str:
     """get_resource_type should return the expected value for an S3 object"""
-    settings.ENVIRONMENT = "test"
-    settings.AWS_ACCESS_KEY_ID = "abc"
-    settings.AWS_SECRET_ACCESS_KEY = "abc"  # noqa: S105
-    settings.AWS_STORAGE_BUCKET_NAME = "test-bucket"
-    conn = get_boto3_resource("s3")
-    conn.create_bucket(Bucket=settings.AWS_STORAGE_BUCKET_NAME)
-    test_bucket = conn.Bucket(name=settings.AWS_STORAGE_BUCKET_NAME)
-    test_bucket.objects.all().delete()
-    test_bucket.put_object(Key=filename, Body=b"", ContentType=mimetype)
+    storage.put(filename, ContentType=mimetype)
     drive_file = DriveFileFactory.build(
         s3_key=filename,
         drive_path=(
@@ -1292,6 +1283,84 @@ def test_rename_file_rejects_file_outside_the_site_folder(rename_setup):
     _assert_rename_rejected(rename_setup, resource, message)
 
 
+def _drive_file_and_resource(drive_file):
+    """Return the database values a rename changes"""
+    return (
+        DriveFile.objects.values_list("s3_key").get(pk=drive_file.pk),
+        WebsiteContent.objects.values_list("file", "filename").get(
+            pk=drive_file.resource_id
+        ),
+    )
+
+
+def test_rename_file_undoes_everything_when_the_copy_fails(rename_setup, s3_requests):
+    """A copy that S3 refuses should leave the file and both records as they were"""
+    drive_file, bucket, _ = rename_setup
+    records, contents = _drive_file_and_resource(drive_file), _bucket_contents(bucket)
+    s3_requests.refuse("CopyObject")
+
+    with pytest.raises(ClientError):
+        rename_file(drive_file.resource.text_id, "new_name.pdf")
+
+    assert _drive_file_and_resource(drive_file) == records
+    assert _bucket_contents(bucket) == contents
+
+
+def test_rename_file_undoes_everything_when_the_delete_fails(rename_setup, s3_requests):
+    """
+    A delete that S3 refuses should leave both records on the original file.
+
+    The copy is already made by then, and it stays in the bucket.
+    """
+    drive_file, bucket, _ = rename_setup
+    records, contents = _drive_file_and_resource(drive_file), _bucket_contents(bucket)
+    s3_requests.refuse("DeleteObject")
+
+    with pytest.raises(ClientError):
+        rename_file(drive_file.resource.text_id, "new_name.pdf")
+
+    assert _drive_file_and_resource(drive_file) == records
+    copy = {f"{drive_file.website.s3_path}/new_name.pdf": contents[drive_file.s3_key]}
+    assert _bucket_contents(bucket) == contents | copy
+
+
+def test_rename_file_saves_before_touching_the_file(rename_setup, mocker):
+    """A failed save should leave the file where the records say it is"""
+    drive_file, bucket, _ = rename_setup
+    contents = _bucket_contents(bucket)
+    mocker.patch.object(WebsiteContent, "save", side_effect=DatabaseError)
+
+    with pytest.raises(DatabaseError):
+        rename_file(drive_file.resource.text_id, "new_name.pdf")
+
+    assert _bucket_contents(bucket) == contents
+
+
+def test_rename_file_keeps_the_content_type(rename_setup):
+    """Browsers open the renamed file the same way"""
+    drive_file, bucket, _ = rename_setup
+    bucket.put_object(Key=drive_file.s3_key, Body=b"pdf", ContentType="application/pdf")
+    rename_file(drive_file.resource.text_id, "new_name.pdf")
+    drive_file.refresh_from_db()
+    assert bucket.Object(drive_file.s3_key).content_type == "application/pdf"
+
+
+def test_rename_file_to_its_current_key_keeps_the_file(rename_setup):
+    """Renaming to the name the file already has in S3 should not delete it"""
+    drive_file, bucket, _ = rename_setup
+    # With another path on the resource, the check for the same name passes
+    WebsiteContent.objects.filter(pk=drive_file.resource_id).update(
+        file=f"{drive_file.website.s3_path}/other.pdf"
+    )
+    records, contents = _drive_file_and_resource(drive_file), _bucket_contents(bucket)
+
+    with pytest.raises(ClientError, match="copy an object to itself"):
+        rename_file(drive_file.resource.text_id, "old_name.pdf")
+
+    assert _drive_file_and_resource(drive_file) == records
+    assert _bucket_contents(bucket) == contents
+
+
 @pytest.mark.parametrize("case", ["same_site", "cross_site", "other_site_only"])
 def test_rename_file_shared_destination(rename_setup, case):
     """Reject a destination shared by resources or owned by another site."""
@@ -1482,10 +1551,8 @@ def test_find_missing_files(deleted_drive_files_count):
 @pytest.mark.parametrize("with_resource", [False, True])
 @pytest.mark.parametrize("is_used_in_content", [False, True])
 @pytest.mark.parametrize("with_user", [False, True])
-def test_delete_drive_file(mocker, with_resource, is_used_in_content, with_user):
+def test_delete_drive_file(storage, with_resource, is_used_in_content, with_user):
     """delete_drive_file should delete the file and resource only if resource is not being used"""
-    mocker.patch("main.s3_utils.boto3")
-
     for starter, item, field in all_starters_items_fields():
         website = WebsiteFactory.create(starter=starter)
         drive_file = DriveFileFactory.create(website=website)

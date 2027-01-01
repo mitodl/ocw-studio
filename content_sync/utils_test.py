@@ -5,7 +5,6 @@ import re
 
 import pytest
 from botocore.exceptions import ClientError
-from moto import mock_aws
 
 from content_sync.constants import (
     DEV_END,
@@ -53,8 +52,6 @@ from content_sync.utils import (
     move_s3_object,
     strip_lines_between,
 )
-from main.s3_utils import get_boto3_client
-from videos.conftest import MOCK_BUCKET_NAME, setup_s3
 from websites.constants import CONTENT_TYPE_METADATA
 from websites.factories import (
     WebsiteContentFactory,
@@ -184,22 +181,31 @@ def test_get_destination_filepath(is_page_content, dirpath, filename, expected):
     )
 
 
-@mock_aws
-def test_move_s3_object(settings):
-    """S3 key for a moved object should be changed as expected"""
-    settings.AWS_STORAGE_BUCKET_NAME = MOCK_BUCKET_NAME
-    test_files = {"biology/config/_default/menus.yaml": "menu content"}
-    setup_s3(settings, test_files)
-    client = get_boto3_client("s3")
-    from_path = "biology/config/_default/menus.yaml"
-    to_path = "courses/mycourse/_default/menus.yaml"
-    assert client.get_object(Bucket=MOCK_BUCKET_NAME, Key=from_path) is not None
+def test_move_s3_object(storage):
+    """A moved object should keep its content and type, and be public"""
+    storage.put("old/menus.yaml", b"menu content", ContentType="text/yaml")
+    move_s3_object("old/menus.yaml", "new/menus.yaml")
+    assert storage.keys() == {"new/menus.yaml"}
+    assert storage.read("new/menus.yaml") == b"menu content"
+    assert storage.head("new/menus.yaml")["ContentType"] == "text/yaml"
+    assert storage.is_public("new/menus.yaml")
+
+
+def test_move_s3_object_copies_large_files_in_parts(storage, s3_requests):
+    """S3 refuses to copy more than 5 GB in one request"""
+    storage.put("old/lecture.mp4", bytes(9 * 1024 * 1024))
+    move_s3_object("old/lecture.mp4", "new/lecture.mp4")
+    assert storage.keys() == {"new/lecture.mp4"}
+    assert s3_requests.calls("UploadPartCopy")
+
+
+def test_move_s3_object_keeps_the_file_when_the_copy_fails(storage, s3_requests):
+    """The original should only be deleted after a complete copy"""
+    storage.put("old/menus.yaml", b"menu content")
+    s3_requests.refuse("CopyObject")
     with pytest.raises(ClientError):
-        client.get_object(Bucket=MOCK_BUCKET_NAME, Key=to_path)
-    move_s3_object(from_path, to_path)
-    with pytest.raises(ClientError):
-        client.get_object(Bucket=MOCK_BUCKET_NAME, Key=from_path)
-    assert client.get_object(Bucket=MOCK_BUCKET_NAME, Key=to_path) is not None
+        move_s3_object("old/menus.yaml", "new/menus.yaml")
+    assert storage.contents() == {"old/menus.yaml": b"menu content"}
 
 
 @pytest.mark.parametrize("is_dev", [True, False])

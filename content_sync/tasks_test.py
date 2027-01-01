@@ -1,7 +1,6 @@
 """Content sync task tests"""
 
 import json
-import os
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -14,11 +13,11 @@ from django.db.models.signals import post_save
 from factory.django import mute_signals
 from github.GithubException import RateLimitExceededException
 from mitol.common.utils import now_in_utc
-from moto import mock_aws
 from pytest import fixture  # noqa: PT013
 from requests import HTTPError
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import Timeout
+from s3transfer.exceptions import S3CopyFailedError
 
 from content_sync import api, tasks
 from content_sync.apis.github import GithubApiWrapper
@@ -33,7 +32,6 @@ from content_sync.pipelines.base import (
     BaseUnpublishedSiteRemovalPipeline,
 )
 from main import features
-from main.s3_utils import get_boto3_resource
 from users.factories import UserFactory
 from users.models import User
 from websites.constants import (
@@ -1941,99 +1939,109 @@ def test_remove_website_in_root_website_already_removed(api_mock):
     api_mock.get_site_pipeline.assert_not_called()
 
 
-@mock_aws
+@fixture
+def archive_buckets(settings, make_bucket, storage):
+    """Create the bucket archive videos come from, and the ones they go to"""
+    return SimpleNamespace(
+        source=make_bucket("archive-bucket"),
+        online=[
+            storage,
+            make_bucket(settings.AWS_PREVIEW_BUCKET_NAME),
+            make_bucket(settings.AWS_PUBLISH_BUCKET_NAME),
+        ],
+        offline=[
+            make_bucket(settings.AWS_OFFLINE_PREVIEW_BUCKET_NAME),
+            make_bucket(settings.AWS_OFFLINE_PUBLISH_BUCKET_NAME),
+        ],
+    )
+
+
+def _site_with_archive_video(domain_prefix="https://archive.org/download/"):
+    """Create a website with a resource whose video is on archive.org"""
+    website = WebsiteFactory.create()
+    WebsiteContentFactory.create(
+        website=website,
+        type="resource",
+        metadata={
+            "video_files": {
+                "archive_url": f"{domain_prefix}{website.name}/test_video.mp4"
+            }
+        },
+    )
+    return website
+
+
+def test_backpopulate_archive_videos_batch_with_a_changing_video(
+    archive_buckets, s3_requests
+):
+    """A video that changes while it is copied should fail the task"""
+    website = _site_with_archive_video()
+    # Only a file over 8 MB is copied in parts, which is when S3 notices a change
+    archive_buckets.source.put(f"{website.name}/test_video.mp4", bytes(9 * 1024 * 1024))
+    s3_requests.refuse("UploadPartCopy", code="PreconditionFailed")
+    with pytest.raises(S3CopyFailedError):
+        tasks.backpopulate_archive_videos_batch(
+            archive_buckets.source.name, "", [website.name]
+        )
+
+
 @pytest.mark.parametrize(
     "prefix", ["a/prefix", "a/prefix/", "/a/prefix", "/a/prefix/", ""]
 )
-def test_backpopulate_archive_videos_batch(  # pylint:disable=too-many-arguments, too-many-locals
-    mocker, settings, prefix
-):
-    """backpopulate_archive_videos_batch should push up videos to S3"""
-    # Fake the s3 settings
-    settings.ENVIRONMENT = "test"
-    settings.AWS_ACCESS_KEY_ID = "abc"
-    settings.AWS_SECRET_ACCESS_KEY = "abc"  # noqa: S105
-    settings.AWS_STORAGE_BUCKET_NAME = "storage_bucket"
-    settings.PREVIEW_BUCKET_NAME = "preview_bucket"
-    settings.PUBLISH_BUCKET_NAME = "publish_bucket"
-    settings.OFFLINE_PREVIEW_BUCKET_NAME = "offline_preview_bucket"
-    settings.OFFLINE_PUBLISH_BUCKET_NAME = "offline_publish_bucket"
-    # Create our fake bucket
-    s3 = get_boto3_resource("s3")
-    test_bucket_name = "test_bucket"
-    s3.create_bucket(Bucket=test_bucket_name)
-    test_bucket = s3.Bucket(name=test_bucket_name)
-    mock_get_boto_3_resource = mocker.patch("content_sync.tasks.get_boto3_resource")
-    mock_s3_resource = mock_get_boto_3_resource.return_value
-    # Create mock Websites and WebsiteContent
-    websites = WebsiteFactory.create_batch(4)
-    website_names = sorted([website.name for website in websites])
-    domain_prefixes = [
-        "http://archive.org/download/",
-        "https://archive.org/download/",
-        "http://www.archive.org/download/",
-        "https://ia800303.us.archive.org/download/",
+def test_backpopulate_archive_videos_batch(archive_buckets, prefix):
+    """backpopulate_archive_videos_batch should copy each video to every site bucket"""
+    websites = [
+        _site_with_archive_video(domain_prefix)
+        for domain_prefix in (
+            "http://archive.org/download/",
+            "https://archive.org/download/",
+            "http://www.archive.org/download/",
+            "https://ia800303.us.archive.org/download/",
+        )
     ]
-    for index, site in enumerate(websites):
-        print(index)  # noqa: T201
-        print(domain_prefixes[index])  # noqa: T201
-        s3_path = os.path.join(prefix, site.name).lstrip("/")  # noqa: PTH118
-        WebsiteContentFactory.create(
-            website=site,
-            type="resource",
-            metadata={
-                "video_files": {
-                    "archive_url": f"{domain_prefixes[index]}{site.name}/test_video.mp4"
-                }
-            },
+    source_prefix = f"{prefix.strip('/')}/".lstrip("/")
+    for website in websites:
+        archive_buckets.source.put(
+            f"{source_prefix}{website.name}/test_video.mp4",
+            website.name.encode(),
+            ContentType="video/mp4",
         )
-        test_bucket.put_object(Key=f"{s3_path}/test_video.mp4")
-    tasks.backpopulate_archive_videos_batch(test_bucket_name, prefix, website_names)
-    # Assert that the proper calls were done to copy the video into the various S3 locations
-    # mock_get_boto_3_resource.assert_called_once_with("s3")  # noqa: ERA001
-    extra_args = {"ACL": "public-read"}
-    for site in websites:
-        s3_path = os.path.join(prefix, site.name).lstrip("/")  # noqa: PTH118
-        source_arg = {
-            "Bucket": test_bucket_name,
-            "Key": f"{s3_path}/test_video.mp4",
+
+    result = tasks.backpopulate_archive_videos_batch(
+        archive_buckets.source.name, prefix, [website.name for website in websites]
+    )
+
+    assert result is True
+    for buckets, folder in (
+        (archive_buckets.online, ""),
+        (archive_buckets.offline, "static_resources/"),
+    ):
+        videos = {
+            f"{website.url_path}/{folder}test_video.mp4": website.name.encode()
+            for website in websites
         }
-        online_destination_s3_path = os.path.join(  # noqa: PTH118
-            site.url_path, "test_video.mp4"
-        )
-        offline_destination_s3_path = os.path.join(  # noqa: PTH118
-            site.url_path, "static_resources", "test_video.mp4"
-        )
-        mock_s3_resource.meta.client.copy.assert_any_call(
-            source_arg,
-            settings.AWS_STORAGE_BUCKET_NAME,
-            online_destination_s3_path,
-            extra_args,
-        )
-        mock_s3_resource.meta.client.copy.assert_any_call(
-            source_arg,
-            settings.PREVIEW_BUCKET_NAME,
-            online_destination_s3_path,
-            extra_args,
-        )
-        mock_s3_resource.meta.client.copy.assert_any_call(
-            source_arg,
-            settings.PUBLISH_BUCKET_NAME,
-            online_destination_s3_path,
-            extra_args,
-        )
-        mock_s3_resource.meta.client.copy.assert_any_call(
-            source_arg,
-            settings.OFFLINE_PREVIEW_BUCKET_NAME,
-            offline_destination_s3_path,
-            extra_args,
-        )
-        mock_s3_resource.meta.client.copy.assert_any_call(
-            source_arg,
-            settings.OFFLINE_PUBLISH_BUCKET_NAME,
-            offline_destination_s3_path,
-            extra_args,
-        )
+        for bucket in buckets:
+            assert bucket.contents() == videos
+            assert all(bucket.is_public(key) for key in videos)
+            assert {bucket.head(key)["ContentType"] for key in videos} == {"video/mp4"}
+
+
+def test_backpopulate_archive_videos_batch_reports_missing_videos(archive_buckets):
+    """A video missing from the source bucket is reported and the rest are copied"""
+    missing, present = _site_with_archive_video(), _site_with_archive_video()
+    archive_buckets.source.put(f"{present.name}/test_video.mp4")
+
+    result = tasks.backpopulate_archive_videos_batch(
+        archive_buckets.source.name, "", [missing.name, present.name]
+    )
+
+    assert result == (
+        f"Could not find {missing.name}/test_video.mp4 in {archive_buckets.source.name}"
+    )
+    for bucket in archive_buckets.online:
+        assert bucket.keys() == {f"{present.url_path}/test_video.mp4"}
+    for bucket in archive_buckets.offline:
+        assert bucket.keys() == {f"{present.url_path}/static_resources/test_video.mp4"}
 
 
 @pytest.mark.parametrize("prefix", ["/a/prefix", ""])

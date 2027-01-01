@@ -10,6 +10,11 @@ from django.test import override_settings
 
 from content_sync import decorators
 from fixtures.common import *  # pylint:disable=wildcard-import,unused-wildcard-import  # noqa: F403
+from fixtures.s3 import (  # noqa: F401
+    make_bucket,
+    s3_requests,
+    storage,
+)
 from websites.constants import OMNIBUS_STARTER_SLUG
 from websites.models import WebsiteContent, WebsiteStarter
 from websites.signals import update_navmenu_on_page_url_change

@@ -3,11 +3,13 @@
 from uuid import uuid4
 
 import pytest
+from botocore.exceptions import ClientError
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 from gdrive_sync.factories import DriveFileFactory
 from videos.utils import (
     clean_uuid_filename,
+    copy_obj_s3,
     create_new_content,
     generate_s3_path,
     get_content_dirpath,
@@ -75,6 +77,38 @@ def test_get_content_dirpath():
     dirpath = get_content_dirpath(starter.slug, "resource")
 
     assert dirpath == "content/resource"
+
+
+@pytest.mark.parametrize("prefix", ["", "/"], ids=["plain", "leading_slash"])
+def test_copy_obj_s3(storage, prefix):
+    """The file should be copied to the other course under its captions name"""
+    source = WebsiteContentFactory.create(file=f"{prefix}courses/a/lecture.vtt")
+    destination_course = WebsiteFactory.create()
+    storage.put("courses/a/lecture.vtt", b"WEBVTT", ContentType="text/vtt")
+
+    new_key = copy_obj_s3(source, destination_course)
+
+    assert new_key == f"{destination_course.s3_path}/lecture_captions.vtt"
+    assert storage.contents() == {
+        "courses/a/lecture.vtt": b"WEBVTT",
+        new_key: b"WEBVTT",
+    }
+    assert storage.head(new_key)["ContentType"] == "text/vtt"
+
+
+def test_copy_obj_s3_missing_file(storage):
+    """A failed copy should be raised, so no resource is made for it"""
+    source = WebsiteContentFactory.create(file="courses/a/missing.vtt")
+    with pytest.raises(ClientError):
+        copy_obj_s3(source, WebsiteFactory.create())
+    assert storage.keys() == set()
+
+
+def test_copy_obj_s3_permissions(storage):
+    """The copy should not take over the original's public permission"""
+    source = WebsiteContentFactory.create(file="courses/a/lecture.vtt")
+    storage.put("courses/a/lecture.vtt", b"WEBVTT", ACL="public-read")
+    assert not storage.is_public(copy_obj_s3(source, WebsiteFactory.create()))
 
 
 def test_create_new_content(mocker):
