@@ -369,8 +369,8 @@ def test_populate_file_sizes_reads_s3(storage):
         )
         for file in ("/courses/a/stored.pdf", "/courses/a/missing.pdf")
     )
-    # Both belong to the resource without a file: its failed lookup must not stop
-    # its Drive files from being measured
+    # Both belong to the resource whose file is not in S3: its failed lookup must
+    # not stop its Drive files from being measured
     stored_drive_file, missing_drive_file = (
         DriveFileFactory.create(
             website=website, resource=missing, s3_key=s3_key, size=None

@@ -1307,16 +1307,21 @@ def test_rename_file_undoes_everything_when_the_copy_fails(rename_setup, s3_requ
 
 
 def test_rename_file_undoes_everything_when_the_delete_fails(rename_setup, s3_requests):
-    """A delete that S3 refuses should leave both records on the original file"""
+    """
+    A delete that S3 refuses should leave both records on the original file.
+
+    The copy is already made by then, and it stays in the bucket.
+    """
     drive_file, bucket, _ = rename_setup
-    records, old_key = _drive_file_and_resource(drive_file), drive_file.s3_key
+    records, contents = _drive_file_and_resource(drive_file), _bucket_contents(bucket)
     s3_requests.refuse("DeleteObject")
 
     with pytest.raises(ClientError):
         rename_file(drive_file.resource.text_id, "new_name.pdf")
 
     assert _drive_file_and_resource(drive_file) == records
-    assert old_key in _bucket_contents(bucket)
+    copy = {f"{drive_file.website.s3_path}/new_name.pdf": contents[drive_file.s3_key]}
+    assert _bucket_contents(bucket) == contents | copy
 
 
 def test_rename_file_saves_before_touching_the_file(rename_setup, mocker):
