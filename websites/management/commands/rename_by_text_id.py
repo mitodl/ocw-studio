@@ -7,7 +7,11 @@ from gdrive_sync.api import rename_file
 
 
 class Command(BaseCommand):
-    """Rename an S3 file and update its WebsiteContent and DriveFile records."""
+    """
+    Rename an S3 file and update its WebsiteContent and DriveFile records.
+
+    Videos, and files outside the site's own folder, are not supported.
+    """
 
     help = __doc__
 
