@@ -508,7 +508,7 @@ describe("RelationField", () => {
     })
 
     const offsets = debouncedFetch.mock.calls.map(([, , url]) =>
-      new URL(url, "https://example.com").searchParams.get("offset"),
+      new URL(String(url), "https://example.com").searchParams.get("offset"),
     )
     expect(offsets).toEqual([
       String(contentListingItems.length),
